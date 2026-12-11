@@ -1,0 +1,73 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"time"
+
+	"datsescape/internal/api"
+	"datsescape/internal/game"
+	"datsescape/internal/record"
+	"datsescape/internal/world"
+)
+
+// Replay runs the current planner offline. Feed the original accepted commands
+// to the tracker because the next recorded snapshot reflects those commands.
+func Replay(ctx context.Context, in io.Reader, out io.Writer, p game.Planner, cfg game.Config) error {
+	var t world.Tracker
+	var sched schedule
+	return record.Read(in, func(e record.Entry) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !e.OK() {
+			return nil
+		}
+		rtt := time.Duration(e.LatencyMs * float64(time.Millisecond))
+		received := e.TS.Add(rtt)
+		switch e.Kind {
+		case "rounds":
+			var r api.RoundsResp
+			if err := json.Unmarshal(e.RawResp, &r); err != nil {
+				return err
+			}
+			sched = scheduleFrom(r, received)
+		case "arena":
+			var s api.ArenaResp
+			if err := json.Unmarshal(e.RawResp, &s); err != nil {
+				return err
+			}
+			if s.RoundID == "" {
+				return fmt.Errorf("arena has no roundId")
+			}
+			if s.RoundID == t.World.RoundID && s.TurnNo <= t.World.TurnNo {
+				return nil
+			}
+			if s.RoundID != t.World.RoundID && e.Debug != nil {
+				t.World.Confirmed, t.ExitHint, t.World.Size = e.Debug.Confirmed, nil, s.Size
+				if e.Debug.Estimate.Valid {
+					t.ExitHint = &e.Debug.Estimate.Center
+				}
+			}
+			t.Update(s, received.Add(sched.offset), sched.end, cfg)
+			d, notes := decide(ctx, p, &t.World, cfg)
+			summary(out, &t.World, rtt, notes)
+			return json.NewEncoder(out).Encode(d.Command)
+		case "move":
+			var cmd api.MoveReq
+			if err := json.Unmarshal(e.RawReq, &cmd); err != nil {
+				return err
+			}
+			t.Remember(cmd)
+		case "logs":
+			var msgs []api.LogMessage
+			if err := json.Unmarshal(e.RawResp, &msgs); err != nil {
+				return err
+			}
+			t.ApplyLogs(msgs)
+		}
+		return nil
+	})
+}

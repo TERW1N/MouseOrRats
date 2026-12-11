@@ -1,0 +1,9 @@
+goos: darwin
+goarch: arm64
+pkg: datsescape/internal/strategy
+cpu: Apple M1
+BenchmarkForwardViewFiveMice-8   	   30442	     39756 ns/op	       0 B/op	       0 allocs/op
+BenchmarkForwardViewFiveMice-8   	   30728	     39084 ns/op	       0 B/op	       0 allocs/op
+BenchmarkForwardViewFiveMice-8   	   30727	     39084 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	datsescape/internal/strategy	5.034s

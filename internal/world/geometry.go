@@ -1,0 +1,386 @@
+package world
+
+import (
+	"math"
+	"slices"
+
+	"datsescape/internal/game"
+)
+
+type circle struct{ x, y, r float64 }
+
+// Center coordinates before solving the two normal equations. This avoids
+// cancellation when a short arc has large absolute map coordinates.
+func leastSquares(pts []game.Point) (circle, bool) {
+	if len(pts) < 3 {
+		return circle{}, false
+	}
+	var mx, my float64
+	for _, p := range pts {
+		mx += float64(p[0])
+		my += float64(p[1])
+	}
+	n := float64(len(pts))
+	mx /= n
+	my /= n
+	var xx, xy, yy, xz, yz, zz float64
+	for _, p := range pts {
+		x, y := float64(p[0])-mx, float64(p[1])-my
+		z := x*x + y*y
+		xx += x * x
+		xy += x * y
+		yy += y * y
+		xz += x * z
+		yz += y * z
+		zz += z
+	}
+	det := xx*yy - xy*xy
+	if det <= 1e-8*(xx+yy)*(xx+yy) {
+		return circle{}, false
+	}
+	x, y := (xz*yy-yz*xy)/(2*det), (yz*xx-xz*xy)/(2*det)
+	return circle{mx + x, my + y, math.Sqrt(zz/n + x*x + y*y)}, true
+}
+
+// FitCircle selects the consensus of well-separated triples, then refits all
+// inliers. Sampling is deterministic so replay produces the same estimate.
+func FitCircle(pts []game.Point) (game.Estimate, bool) {
+	points := slices.Clone(pts)
+	slices.SortFunc(points, pointOrder)
+	points = slices.Compact(points)
+	if len(points) < 3 {
+		return game.Estimate{}, false
+	}
+	seeds := points
+	if len(points) > 18 {
+		seeds = make([]game.Point, 18)
+		for i := range seeds {
+			seeds[i] = points[i*(len(points)-1)/(len(seeds)-1)]
+		}
+	}
+	bestCount, bestErr := 0, math.Inf(1)
+	var best circle
+	for i, a := range seeds {
+		for j := i + 1; j < len(seeds); j++ {
+			for _, c := range seeds[j+1:] {
+				model, ok := leastSquares([]game.Point{a, seeds[j], c})
+				if !ok {
+					continue
+				}
+				tolerance := max(1.1, model.r*0.012)
+				count, errSum := 0, 0.0
+				for _, p := range points {
+					e := residual(p, model)
+					if e <= tolerance {
+						count++
+						errSum += e * e
+					}
+				}
+				if count > bestCount || count == bestCount && errSum < bestErr {
+					best, bestCount, bestErr = model, count, errSum
+				}
+			}
+		}
+	}
+	if bestCount < 3 || bestCount*2 < len(points) {
+		return game.Estimate{}, false
+	}
+	inliers := make([]game.Point, 0, bestCount)
+	for _, p := range points {
+		if residual(p, best) <= max(1.1, best.r*0.012) {
+			inliers = append(inliers, p)
+		}
+	}
+	c, ok := leastSquares(inliers)
+	if !ok {
+		return game.Estimate{}, false
+	}
+	return game.Estimate{Valid: true, Center: game.Point{int(math.Round(c.x)), int(math.Round(c.y))}, Radius: c.r, Method: "perimeter fit"}, true
+}
+func residual(p game.Point, c circle) float64 {
+	return math.Abs(math.Hypot(float64(p[0])-c.x, float64(p[1])-c.y) - c.r)
+}
+func pointOrder(a, b game.Point) int {
+	if a.Less(b) {
+		return -1
+	}
+	if a == b {
+		return 0
+	}
+	return 1
+}
+
+type spawnSite struct {
+	anchor game.Point
+	inward game.Point
+	group  int
+}
+
+func (t *Tracker) siteFor(p game.Point) int {
+	for i, s := range t.sites {
+		if s.anchor.Dist(p) <= 5 {
+			return i
+		}
+	}
+	t.sites = append(t.sites, spawnSite{anchor: p, group: len(t.sites) + 1})
+	t.geometryDirty = true
+	return len(t.sites) - 1
+}
+func (t *Tracker) markSpawn(p game.Point, group int) {
+	w := &t.World
+	if w.Grid[p].Kind != game.Spawn {
+		t.Spawns = append(t.Spawns, p)
+	}
+	w.SetCell(p, game.Cell{Kind: game.Spawn, LastSeenTurn: w.TurnNo, SpawnGroup: group})
+}
+
+// New cohorts are observed together. A protected or laden mid-trip mouse
+// is not a spawn observation. Fill the visible gaps inside a compact room.
+func (t *Tracker) startRoom() {
+	w := &t.World
+	var positions []game.Point
+	for _, m := range w.Mice {
+		if m.ImmunityTurns == 0 && m.Pocket == (game.Pocket{}) && m.Equipment == (game.Equipment{}) {
+			positions = append(positions, m.Position)
+		}
+	}
+	if len(positions) == 0 {
+		return
+	}
+	lo, hi := positions[0], positions[0]
+	for _, p := range positions {
+		for a := range 2 {
+			lo[a] = min(lo[a], p[a])
+			hi[a] = max(hi[a], p[a])
+		}
+	}
+	if hi[0]-lo[0] > 6 || hi[1]-lo[1] > 6 {
+		return
+	}
+	anchor := game.Point{lo[0] + (hi[0]-lo[0]+1)/2, lo[1] + (hi[1]-lo[1])/2}
+	i := t.siteFor(anchor)
+	site := &t.sites[i]
+	for _, p := range positions {
+		t.markSpawn(p, site.group)
+	}
+	for x := lo[0]; x <= hi[0]; x++ {
+		for y := lo[1]; y <= hi[1]; y++ {
+			p := game.Point{x, y}
+			if w.Grid[p].Kind == game.Floor {
+				t.markSpawn(p, site.group)
+			}
+		}
+	}
+}
+
+func (t *Tracker) forgetInheritedExit() {
+	w := &t.World
+	for _, p := range w.Confirmed {
+		c := w.Grid[p]
+		if c.Kind == game.ExitConfirmed {
+			c.Kind = game.Unknown
+			if c.LastSeenTurn >= 0 {
+				c.Kind = game.Floor
+			}
+			w.SetCell(p, c)
+		}
+	}
+	w.Confirmed, t.inheritedExit = nil, false
+}
+
+func (t *Tracker) updateEstimate(cfg game.Config, boundary []game.Point) {
+	w := &t.World
+	if size := w.MapSize(); size != [2]int{} {
+		w.Estimate.Radius = float64(min(size[0], size[1]) / 2)
+		if len(w.Confirmed) == 0 || t.inheritedExit {
+			w.Estimate.Valid, w.Estimate.Method = true, "arena size"
+			w.Estimate.Center = game.Point{size[0] / 2, size[1] / 2}
+		}
+		return
+	}
+	for _, p := range boundary {
+		if !slices.Contains(t.border, p) {
+			t.border = append(t.border, p)
+		}
+	}
+	if len(w.Confirmed) > 0 && !t.inheritedExit {
+		return
+	}
+	if count := len(t.sites) + len(t.border); count != t.surveyCount {
+		t.surveyCount = count
+		// Actual spawns and border hits constrain the circle independently
+		// of the initial radius, even when no spawn mouth has been seen.
+		points := make([]game.Point, 0, count)
+		for _, site := range t.sites {
+			points = append(points, site.anchor)
+		}
+		for _, p := range t.border {
+			if !slices.ContainsFunc(points, func(q game.Point) bool { return q.Dist(p) < 6 }) {
+				points = append(points, p)
+			}
+		}
+		t.survey, _ = FitCircle(points)
+		t.geometryDirty = true
+	}
+	shifted := func(center game.Point) bool {
+		d := t.survey.Center.Sub(center)
+		return t.survey.Valid && math.Hypot(float64(d[0]), float64(d[1])) > 40
+	}
+	if t.inheritedExit {
+		if !shifted(w.Estimate.Center) && !(t.survey.Valid && math.Abs(w.Estimate.Radius-t.survey.Radius) > 40) {
+			return
+		}
+		t.forgetInheritedExit()
+		w.Estimate = t.survey
+		return
+	}
+	radius := cfg.InitialRadius
+	if t.survey.Valid && (cfg.PriorCenter == nil || shifted(*cfg.PriorCenter) || t.ExitHint != nil && shifted(*t.ExitHint)) {
+		w.Estimate = t.survey
+		return
+	}
+	if t.ExitHint != nil {
+		w.Estimate = game.Estimate{Valid: true, Center: *t.ExitHint, Radius: radius, Method: "cached exit hint"}
+		return
+	}
+	if cfg.PriorCenter != nil {
+		w.Estimate = game.Estimate{Valid: true, Center: *cfg.PriorCenter, Radius: radius, Method: "prior center"}
+		if t.survey.Valid {
+			w.Estimate.Radius = t.survey.Radius
+		}
+		return
+	}
+	if w.Estimate.Method == "prior center" {
+		w.Estimate, t.prior = game.Estimate{}, game.Estimate{}
+	}
+	// A mouth is an observed walkable edge leading out of a spawn pocket.
+	for i := range t.sites {
+		s := &t.sites[i]
+		if s.inward != (game.Point{}) {
+			continue
+		}
+		var best int
+		for _, p := range t.Spawns {
+			if w.Grid[p].SpawnGroup != s.group {
+				continue
+			}
+			for _, dir := range game.Directions {
+				d := dir.Delta()
+				next := p.Add(d)
+				run := 0
+				for run < 8 && w.Grid[next].Kind == game.Floor {
+					run++
+					next = next.Add(d)
+				}
+				if run > best {
+					best = run
+					s.inward = d
+				}
+			}
+		}
+	}
+	if len(t.sites) == 0 {
+		return
+	}
+	first := t.sites[0]
+	if first.inward == (game.Point{}) {
+		return
+	}
+	initial := game.Estimate{Valid: true, Radius: radius, Method: "spawn corridor",
+		Center: game.Point{first.anchor[0] + int(math.Round(float64(first.inward[0])*radius)), first.anchor[1] + int(math.Round(float64(first.inward[1])*radius))}}
+	// With two spawns solve P1 + R*n1 = P2 + R*n2 for a common radius.
+	// When the inward axes are parallel or unobserved, use the two possible
+	// circle centers at the prior radius and choose the one nearer the prior.
+	if len(t.sites) >= 2 {
+		other := t.sites[1]
+		b := other.anchor.Sub(first.anchor)
+		dx, dy := float64(b[0]), float64(b[1])
+		length := math.Hypot(dx, dy)
+		if length > 6 {
+			r := max(radius, length/2)
+			n := first.inward.Sub(other.inward)
+			if other.inward != (game.Point{}) && n != (game.Point{}) {
+				fit := (dx*float64(n[0]) + dy*float64(n[1])) / float64(n[0]*n[0]+n[1]*n[1])
+				if fit >= length/2 {
+					r = fit
+				}
+			}
+			h := math.Sqrt(max(0, r*r-length*length/4))
+			mx, my := float64(first.anchor[0])+dx/2, float64(first.anchor[1])+dy/2
+			var nearest game.Point
+			best := math.Inf(1)
+			for _, sign := range []float64{-1, 1} {
+				x, y := mx+sign*h*dy/length, my-sign*h*dx/length
+				d := math.Hypot(x-float64(initial.Center[0]), y-float64(initial.Center[1]))
+				if d < best {
+					best = d
+					nearest = game.Point{int(math.Round(x)), int(math.Round(y))}
+				}
+			}
+			initial = game.Estimate{Valid: true, Center: nearest, Radius: r, Method: "two spawns"}
+		}
+	}
+	if t.prior != initial {
+		t.prior = initial
+		t.rim = make(map[int]game.Point)
+		w.Estimate = initial
+		t.geometryDirty = true
+		// Re-bin remembered floor as well when the radius or spawn prior changes.
+		for p, c := range w.Grid {
+			if c.Kind != game.Wall {
+				t.observeRim(p, initial)
+			}
+		}
+	} else {
+		for _, p := range w.Cells {
+			t.observeRim(p, initial)
+		}
+	}
+	if !t.geometryDirty {
+		return
+	}
+	t.geometryDirty = false
+	points := slices.Clone(t.border)
+	for _, s := range t.sites {
+		points = append(points, s.anchor)
+	}
+	// The outermost observed floor in separated angular sectors traces the
+	// outer ring. Opposite sides of a small spawn room are one observation.
+	for sector := range 36 {
+		p, ok := t.rim[sector]
+		if !ok {
+			continue
+		}
+		near := slices.ContainsFunc(points, func(q game.Point) bool {
+			return float64(q.Dist(p)) < max(5, initial.Radius*.10)
+		})
+		if !near {
+			points = append(points, p)
+		}
+	}
+	var span int
+	for _, p := range points {
+		span = max(span, p.Dist(first.anchor))
+	}
+	if len(points) < 3 || float64(span) < initial.Radius*.65 {
+		return
+	}
+	if e, ok := FitCircle(points); ok && e.Radius >= initial.Radius*.45 && e.Radius <= initial.Radius*1.8 {
+		w.Estimate = e
+	}
+}
+func (t *Tracker) observeRim(p game.Point, e game.Estimate) {
+	d := p.Sub(e.Center)
+	r := math.Hypot(float64(d[0]), float64(d[1]))
+	if r < e.Radius*.90 || r > e.Radius*1.10 {
+		return
+	}
+	sector := int(math.Floor((math.Atan2(float64(d[1]), float64(d[0]))+math.Pi)*36/(2*math.Pi))) % 36
+	old, ok := t.rim[sector]
+	o := old.Sub(e.Center)
+	r2, old2 := d[0]*d[0]+d[1]*d[1], o[0]*o[0]+o[1]*o[1]
+	if !ok || r2 > old2 || r2 == old2 && p.Less(old) {
+		t.rim[sector] = p
+		t.geometryDirty = true
+	}
+}

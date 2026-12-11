@@ -1,0 +1,1032 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>DatsEscape · Просмотр раунда</title>
+    <style>
+:root {
+  color-scheme: dark;
+  --bg: #101519;
+  --pane: #172025;
+  --line: #344046;
+  --text: #e2eae8;
+  --muted: #a0b1b1;
+  --mint: #8ae0c3;
+  --gold: #f6c66e;
+  --red: #ff9b83;
+  font: 14px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+button,select,.open {
+  background: #212b30;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled),.open:hover,select:hover {
+  border-color: var(--mint);
+}
+
+button:disabled,select:disabled,input:disabled {
+  opacity: .4;
+  cursor: default;
+}
+
+button:focus-visible,select:focus-visible,input:focus-visible,.open:focus-within,canvas:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 3px;
+}
+
+header {
+  height: 66px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+
+.mark {
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--mint);
+  position: relative;
+  border-radius: 4px;
+}
+
+.mark:before,.mark:after {
+  content: "";
+  position: absolute;
+  border: 2px solid var(--mint);
+  width: 8px;
+  height: 10px;
+}
+
+.mark:before {
+  left: 3px;
+  top: -2px;
+  border-top: 0;
+}
+
+.mark:after {
+  right: -2px;
+  bottom: 3px;
+  border-right: 0;
+}
+
+h1 {
+  font-size: 20px;
+  letter-spacing: -.05em;
+  margin: 0;
+}
+
+header .sub {
+  border-left: 1px solid var(--line);
+  padding-left: 13px;
+  color: var(--muted);
+}
+
+.filename {
+  margin-left: auto;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 32vw;
+}
+
+.open {
+  background: var(--mint);
+  color: #132b24;
+  border-color: transparent;
+  font-weight: 650;
+  position: relative;
+  white-space: nowrap;
+}
+
+.open input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) 310px;
+  height: calc(100dvh - 66px);
+  min-height: 480px;
+}
+
+.maparea {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.toolbar,.timeline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 18px;
+}
+
+.toolbar {
+  border-bottom: 1px solid var(--line);
+  background: #141c20;
+}
+
+.toolbar strong {
+  font-weight: 600;
+  margin-right: auto;
+}
+
+.zoom,#turnLabel,.numeric,dd,.coord,code {
+  font-family: ui-monospace,"SFMono-Regular",Consolas,monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.zoom {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.stage {
+  position: relative;
+  flex: 1;
+  min-height: 220px;
+  background: #10191d;
+  overflow: hidden;
+}
+
+.stage.drag {
+  outline: 3px dashed var(--mint);
+  outline-offset: -7px;
+}
+
+.stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+
+.stage canvas:active {
+  cursor: grabbing;
+}
+
+.empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  pointer-events: none;
+}
+
+.empty b {
+  font-size: 22px;
+  font-weight: 550;
+  letter-spacing: -.035em;
+}
+
+.empty span {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 5px;
+}
+
+.empty[hidden] {
+  display: none;
+}
+
+.coord {
+  position: absolute;
+  bottom: 10px;
+  left: 14px;
+  font-size: 11px;
+  color: var(--muted);
+  pointer-events: none;
+  background: #10191dcc;
+  padding: 2px 4px;
+}
+
+.timeline {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  min-height: 61px;
+}
+
+.timeline input {
+  flex: 1;
+  min-width: 75px;
+  accent-color: var(--mint);
+}
+
+#play {
+  color: var(--mint);
+  min-width: 72px;
+}
+
+#turnLabel {
+  min-width: 58px;
+  text-align: right;
+}
+
+.timeline button {
+  padding-inline: 10px;
+}
+
+aside {
+  border-left: 1px solid var(--line);
+  background: var(--pane);
+  overflow: auto;
+  padding: 2px 19px 24px;
+}
+
+section,details {
+  border-bottom: 1px solid var(--line);
+  padding: 15px 0;
+}
+
+h2,summary {
+  font-size: 14px;
+  letter-spacing: .01em;
+  font-weight: 650;
+  margin: 0 0 10px;
+}
+
+summary {
+  cursor: pointer;
+  margin: 0;
+}
+
+details[open] summary {
+  margin-bottom: 10px;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr);
+  gap: 5px 8px;
+  margin: 0;
+}
+
+dt {
+  color: var(--muted);
+}
+
+dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+li+li {
+  border-top: 1px solid #2c373c;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.issue {
+  color: var(--red);
+}
+
+.legend {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.legend span:before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--dot);
+  margin-right: 6px;
+}
+
+@media(max-width:790px) {
+  main {
+    grid-template-columns: minmax(0,1fr) 245px;
+  }
+
+  .timeline,.toolbar {
+    padding: 8px;
+  }
+
+  .timeline {
+    gap: 4px;
+  }
+
+  header {
+    padding: 0 12px;
+  }
+
+  .filename {
+    max-width: 20vw;
+  }
+
+}
+
+@media(max-width:610px) {
+  header {
+    height: 54px;
+  }
+
+  .sub {
+    display: none;
+  }
+
+  main {
+    height: auto;
+    display: block;
+  }
+
+  .maparea {
+    height: 66dvh;
+    min-height: 360px;
+  }
+
+  aside {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .timeline input {
+    order: 2;
+    flex-basis: 75%;
+  }
+
+  #turnLabel {
+    order: 3;
+  }
+
+  .open {
+    padding: 6px 9px;
+  }
+
+}
+</style>
+    <header>
+      <span class="mark" aria-hidden="true"></span>
+      <h1>DatsEscape</h1>
+      <span class="sub">Просмотр раунда</span>
+      <span class="filename" id="filename" role="status"></span>
+      <label class="open">Открыть JSONL<input id="file" type="file" accept=".jsonl,.ndjson,application/json,text/plain">
+      </label>
+    </header>
+    <main>
+      <div class="maparea">
+        <div class="toolbar">
+          <strong>Карта арены</strong>
+          <span class="zoom" id="zoom">100%</span>
+          <button id="center" disabled>Center on Mice</button>
+        </div>
+        <div class="stage" id="stage">
+          <canvas id="map" tabindex="0" aria-label="Карта раунда. Колесо меняет масштаб, перетаскивание перемещает карту."></canvas>
+          <div class="empty" id="empty">
+            <b>Откройте запись раунда</b>
+            <span>Перетащите файл .jsonl на карту</span>
+          </div>
+          <span class="coord" id="coord"></span>
+        </div>
+        <nav class="timeline" aria-label="Управление воспроизведением">
+          <button id="prev" disabled>Prev</button>
+          <button id="play" disabled>Play</button>
+          <button id="next" disabled>Next</button>
+          <select id="speed" aria-label="Скорость" disabled>
+            <option value="1">1x</option>
+            <option value="4">4x</option>
+            <option value="10">10x</option>
+          </select>
+          <input id="slider" type="range" min="0" max="0" value="0" aria-label="Ход" disabled>
+          <output id="turnLabel">— / —</output>
+        </nav>
+      </div>
+      <aside>
+        <section>
+          <h2>Состояние хода</h2>
+          <dl id="state"></dl>
+        </section>
+        <section>
+          <h2>Поход</h2>
+          <dl id="trip"></dl>
+        </section>
+        <details open>
+          <summary>Результаты действий</summary>
+          <ul id="moves"></ul>
+        </details>
+        <details open>
+          <summary>События ловушек</summary>
+          <ul id="events"></ul>
+        </details>
+        <details open>
+          <summary>Изменения API и предупреждения</summary>
+          <ul id="warnings"></ul>
+        </details>
+        <details>
+          <summary>Отряд и цели</summary>
+          <ul id="squad"></ul>
+        </details>
+        <section>
+          <h2>Обозначения</h2>
+          <div class="legend">
+            <span style="--dot:#8ae0c3">Наши мыши</span>
+            <span style="--dot:#f6c66e">Монеты</span>
+            <span style="--dot:#708997">Стены</span>
+            <span style="--dot:#7b77bd">Спавн</span>
+            <span style="--dot:#eda9ff">Центр / выход</span>
+            <span style="--dot:#ff947b">Ловушки</span>
+          </div>
+        </section>
+      </aside>
+    </main>
+    <script>
+
+"use strict";
+const el = id => document.getElementById(id), canvas = el("map"), ctx = canvas.getContext("2d");
+const key = p => p.join(","), delta = {
+  up: [0, -1],
+  down: [0, 1],
+  left: [-1, 0],
+  right: [1, 0]
+};
+let frames = [], index = -1, memory, priorRound, timer = null, loading = 0;
+let scale = 34, cx = 0, cy = 0, width = 0, height = 0, grab = null;
+function blank() {
+  return {
+    grid: new Map(),
+    loot: new Map(),
+    traps: new Map(),
+    spawns: new Map(),
+    confirmed: [],
+    candidates: [],
+    estimate: null
+  };
+}
+function readFrames(text) {
+  const byTurn = new Map(), ordered = [];
+  let lineNo = 0;
+  for (const line of text.split(/\r?\n/)) {
+    lineNo++;
+    if (!line.trim())
+      continue;
+    let r;
+    try {
+      r = JSON.parse(line)
+    } catch {
+      throw Error("Ошибка JSON в строке " + lineNo)
+    }
+    const a = r.rawResp,
+          good = r.httpStatus >= 200 && r.httpStatus < 300 && !r.parseErr && !r.debug?.error;
+    const arena =
+        r.kind === "arena" && good && a && typeof a === "object" && typeof a.roundId === "string";
+    const id = arena ? a.roundId : r.roundId, turn = arena ? a.turnNo : r.turnNo;
+    const k = JSON.stringify([id, turn]);
+    if (!byTurn.has(k))
+      byTurn.set(k, {id, turn, keys: new Set(), warnings: [], paths: [], debug: {}});
+    const f = byTurn.get(k);
+    for (const u of r.unknownKeys || [])
+      f.keys.add(u);
+    if (r.parseErr)
+      f.warnings.push(r.kind + " · " + r.parseErr);
+    if (r.debug?.error)
+      f.warnings.push(r.kind + " · " + r.debug.error);
+    if (arena) {
+      if (!f.arena)
+        ordered.push(f);
+      f.arena = a;
+      f.ts = Date.parse(r.ts);
+      f.rtt = r.latencyMs
+    }
+    if (r.kind === "move" && r.rawReq?.mice)
+      f.paths = r.rawReq.mice;
+    if (r.kind === "tick_summary") {
+      f.debug = r.debug || {};
+      f.warnings.push(...(f.debug.warnings || []))
+    }
+  }
+  if (!ordered.length)
+    throw Error("В файле нет успешных снимков arena");
+  return ordered;
+}
+function accumulate(f) {
+  if (priorRound !== f.id) {
+    memory = blank();
+    priorRound = f.id
+  }
+  const a = f.arena, t = f.turn, m = memory;
+  for (const p of a.cells || []) {
+    m.grid.set(key(p), {p, wall: false, t});
+    m.loot.delete(key(p))
+  }
+  for (const p of a.walls || []) {
+    m.grid.set(key(p), {p, wall: true, t});
+    m.loot.delete(key(p))
+  }
+  const fresh = new Map();
+  function add(p, mark, color) {
+    const k = key(p);
+    if (!fresh.has(k))
+      fresh.set(k, {p, marks: [], t});
+    fresh.get(k).marks.push({mark, color})
+  }
+  for (const [kind, mark, color] of [["coins", "●", "#f6c66e"], ["cheese", "△", "#ffdc92"]]) {
+    for (const c of a[kind] || []) {
+      const amount = c.length >= 3 && c[2] > 0 ? c[2] : 1;
+      add([c[0], c[1]], mark + amount, color);
+    }
+  }
+  for (const [kind, mark] of [["boots", "Бт"], ["belts", "П"], ["armors", "Бр"], ["caps", "К"]])
+    for (const p of a[kind] || [])
+      add(p, mark, "#a5bfff");
+  for (const b of a.bags || [])
+    add(b.position, "▣", "#dfae83");
+  for (const [k, v] of fresh)
+    m.loot.set(k, v);
+  for (const e of a.trapEvents || [])
+    if (e.type === "hatch" || e.type === "teleport")
+      m.traps.set(key(e.position), {p: e.position, type: e.type, again: t + 5});
+  if (f.debug.estimate || Array.isArray(f.debug.spawns)) {
+    m.spawns.clear();
+    for (const p of f.debug.spawns || [])
+      m.spawns.set(key(p), p);
+  } else if (!m.spawns.size) {
+    for (const mouse of a.mice || [])
+      if (mouse.immunityTurns === 0 && !mouse.pocket?.coins && !mouse.pocket?.cheese)
+        m.spawns.set(key(mouse.position), mouse.position);
+  }
+  if (f.debug.estimate) {
+    m.estimate = f.debug.estimate;
+    m.confirmed = f.debug.confirmed || [];
+    m.candidates = f.debug.candidates || []
+  }
+}
+function table(id, entries) {
+  const box = el(id);
+  box.replaceChildren();
+  for (const [label, value] of entries) {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = label;
+    dd.textContent = value ?? "—";
+    box.append(dt, dd)
+  }
+}
+function list(id, rows) {
+  const box = el(id);
+  box.replaceChildren();
+  if (!rows.length)
+    rows = [["—", "muted"]];
+  for (const [label, cls] of rows) {
+    const li = document.createElement("li");
+    li.textContent = label;
+    li.className = cls || "";
+    box.append(li)
+  }
+}
+function sidebar(f) {
+  const a = f?.arena || {}, s = f?.debug.expedition || {}, goals = f?.debug.goals || {};
+  const pos = p => p ? "[" + p.join(", ") + "]" : "—";
+  const exit = memory?.confirmed.length ? memory.confirmed.map(pos).join(" ") :
+      memory?.candidates.length         ? "? " + memory.candidates.map(pos).join(" ") :
+                                          "—";
+  table("state", [
+    ["turnNo", f?.turn], ["roundId", f?.id], ["RTT", f ? Number(f.rtt || 0).toFixed(1) + " ms" : "—"],
+    ["nextTurnIn", f ? (a.nextTurnIn ?? 0) + " s" : "—"],
+    ["Центр", memory?.estimate?.valid ? pos(memory.estimate.center) : "—"], ["Выход", exit]
+  ]);
+  table("trip", [
+    ["Поход", s.number], ["Мышей", f ? (a.mice || []).length : "—"], ["Потери", s.losses],
+    ["Эвакуировано", s.evacuated], ["Сдано монет", s.deliveredCoins], ["Оценка очков", s.score],
+    ["Среднее ходов", s.averageTurns?.toFixed(1)], ["Очки / 100 ходов", s.netPer100?.toFixed(1)]
+  ]);
+  list(
+      "moves",
+      (a.moves || [])
+          .map(
+              m =>
+                  [(m.mouseId || "—").slice(0, 8) + " · " + (m.action || "—") + " " + (m.steps ?? 0) +
+                       "/" + (m.requested ?? 0) + (m.reason ? " · " + m.reason : "") +
+                       (m.completed === false ? " · прервано" : ""),
+                   m.completed === false || m.reason ? "issue" : ""]));
+  list(
+      "events",
+      (a.trapEvents ||
+       []).map(e => [e.type + " " + pos(e.position) + " · " + (e.mouseId || "—").slice(0, 8)]));
+  list(
+      "warnings",
+      [...(f?.keys || [])].map(k => [k, "issue"]).concat((f?.warnings || []).map(k => [k, "issue"])));
+  list("squad", (a.mice || []).map(m => {
+    const g = goals[m.id];
+    return [
+      m.id.slice(0, 8) + " · " + m.hp + " HP · " + (m.pocket?.coins || 0) + " ●" +
+      (g ? " · " + g.mode + " " + pos(g.target) : "")
+    ]
+  }));
+}
+function position(p) {
+  return [(p[0] - cx) * scale + width / 2, (p[1] - cy) * scale + height / 2]
+}
+function onscreen(p) {
+  const [x, y] = position(p);
+  return x >= -scale && x <= width + scale && y >= -scale && y <= height + scale
+}
+function tile(p, color, inset = 0) {
+  if (!onscreen(p))
+    return;
+  const [x, y] = position(p), r = scale / 2;
+  ctx.fillStyle = color;
+  ctx.fillRect(
+      x - r + inset, y - r + inset, Math.max(1, scale - 2 * inset), Math.max(1, scale - 2 * inset))
+}
+function label(p, str, color, yOffset = 0, size = 12) {
+  if (!onscreen(p))
+    return;
+  const [x, y] = position(p);
+  ctx.fillStyle = color;
+  ctx.font = "600 " + size + "px ui-monospace, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(str, x, y + yOffset)
+}
+function ring(p, color, text) {
+  if (!onscreen(p))
+    return;
+  const [x, y] = position(p), r = scale * .43;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x - r, y - r, 2 * r, 2 * r);
+  label(p, text, color, 0, Math.max(9, scale * .38));
+}
+function arrow(p, facing, color, r) {
+  const [x, y] = position(p), [dx, dy] = delta[facing] || [0, 0], tip = r * 1.23, base = r * .55,
+            wing = r * .48;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(x + dx * tip, y + dy * tip);
+  ctx.lineTo(x + dx * base - dy * wing, y + dy * base + dx * wing);
+  ctx.lineTo(x + dx * base + dy * wing, y + dy * base - dx * wing);
+  ctx.fill();
+}
+function teamColor(id) {
+  let h = 0;
+  for (const c of id || "enemy")
+    h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return "hsl(" + h % 360 + " 76% 70%)"
+}
+function mouse(m, ours) {
+  const p = m.position;
+  if (!onscreen(p))
+    return;
+  const [x, y] = position(p), r = Math.max(2, scale * .37),
+            color = ours ? "#8ae0c3" : teamColor(m.teamId);
+  ctx.fillStyle = "#142126";
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(x, y, r * .83, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  arrow(p, m.facing, color, r * 1.1);
+  if (scale >= 16) {
+    const fs = Math.max(8, Math.min(14, scale * .28));
+    label(p, String(m.hp ?? "–"), "#fff", 0, fs);
+    const cargo = "●" + (m.pocket?.coins ?? 0) + (ours ? "" : " CD" + (m.dashCooldown ?? 0));
+    const by = y + scale * .34;
+    ctx.font = "bold " + fs + "px monospace";
+    const tw = ctx.measureText(cargo).width;
+    ctx.fillStyle = "#11191e";
+    ctx.fillRect(x - tw / 2 - 2, by - fs / 2 - 1, tw + 4, fs + 2);
+    label(p, cargo, ours ? "#f6c66e" : color, scale * .34, fs);
+  }
+}
+function draw() {
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = "#10191d";
+  ctx.fillRect(0, 0, width, height);
+  const grid = scale < 10 ? scale * 5 : scale;
+  ctx.beginPath();
+  ctx.strokeStyle = "#1b272c";
+  ctx.lineWidth = 1;
+  const [ox, oy] = position([-.5, -.5]);
+  for (let x = (ox % grid + grid) % grid; x < width; x += grid) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, height)
+  }
+  for (let y = (oy % grid + grid) % grid; y < height; y += grid) {
+    ctx.moveTo(0, y);
+    ctx.lineTo(width, y)
+  }
+  ctx.stroke();
+  if (index < 0)
+    return;
+  const f = frames[index], a = f.arena, m = memory;
+  for (const {p, wall, t} of m.grid.values())
+    tile(p, wall ? (t === f.turn ? "#708997" : "#394950") : (t === f.turn ? "#35494c" : "#243135"), .55);
+  for (const p of m.spawns.values())
+    tile(p, m.grid.get(key(p))?.t === f.turn ? "#625d87" : "#423e61", 1);
+  if (m.estimate?.valid)
+    ring(m.estimate.center, "#eda9ff", "+");
+  for (const p of m.candidates)
+    ring(p, "#eeb5ed", "?");
+  for (const p of m.confirmed)
+    ring(p, "#f3c8ff", "◎");
+  for (const {p, marks, t} of m.loot.values()) {
+    if (!onscreen(p))
+      continue;
+    ctx.globalAlpha = t === f.turn ? 1 : .58;
+    marks.forEach(
+        (v, i) => label(
+            p, v.mark, v.color, (i - (marks.length - 1) / 2) * scale * .25,
+            Math.max(8, Math.min(18, scale * .42))));
+  }
+  ctx.globalAlpha = 1;
+  for (const tr of m.traps.values()) {
+    const n = Math.max(0, tr.again - f.turn);
+    label(
+        tr.p, (tr.type === "hatch" ? "⊠" : "↯") + (n || "!"), n ? "#d0a58f" : "#ff947b", 0,
+        Math.max(9, scale * .36));
+  }
+  for (const b of a.traps || []) {
+    let [dx, dy] = delta[b.facing] || [0, 0], p = b.position;
+    if (b.active && b.type === "ball")
+      for (let step = 0; step < 6; step++) {
+        let q = [p[0] + dx, p[1] + dy];
+        if (m.grid.get(key(q))?.wall) {
+          dx = -dx;
+          dy = -dy;
+          q = [p[0] + dx, p[1] + dy];
+          if (m.grid.get(key(q))?.wall)
+            break
+        }
+        tile(q, "#ff947b40", scale * .24);
+        p = q
+      }
+    if (!onscreen(b.position))
+      continue;
+    const [x, y] = position(b.position);
+    ctx.fillStyle = b.active ? "#e38372" : "#879693";
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(2, scale * .28), 0, Math.PI * 2);
+    ctx.fill();
+    arrow(b.position, b.facing, "#ffe3d0", scale * .35);
+  }
+  const own = new Map((a.mice || []).map(v => [v.id, v]));
+  for (const action of f.paths) {
+    const start = own.get(action.id)?.position, path = action.path || [];
+    if (!start || !path.length)
+      continue;
+    ctx.strokeStyle = "#97edd0";
+    ctx.lineWidth = Math.max(1, scale * .068);
+    ctx.setLineDash([scale * .14, scale * .10]);
+    ctx.beginPath();
+    ctx.moveTo(...position(start));
+    for (const p of path)
+      ctx.lineTo(...position(p));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const end = path[path.length - 1];
+    tile(end, "#b9f5df", scale * .4);
+  }
+  for (const e of a.enemy || [])
+    mouse(e, false);
+  for (const v of own.values())
+    mouse(v, true);
+}
+function resize() {
+  const b = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  width = b.width;
+  height = b.height;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  draw()
+}
+function center() {
+  const a = frames[index]?.arena;
+  if (!a)
+    return;
+  const group = (a.mice || []).map(m => m.position);
+  if (!group.length)
+    group.push(...(memory.confirmed.length ? memory.confirmed : (a.cells || []).slice(0, 1)));
+  if (group.length) {
+    const xs = group.map(p => p[0]), ys = group.map(p => p[1]);
+    cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+    cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+    scale = Math.max(
+        3,
+        Math.min(
+            34, width / (Math.max(...xs) - Math.min(...xs) + 5),
+            height / (Math.max(...ys) - Math.min(...ys) + 5)))
+  }
+  el("zoom").textContent = Math.round(scale / 34 * 100) + "%";
+  draw();
+}
+function controls() {
+  const loaded = index >= 0;
+  el("prev").disabled = !loaded || index === 0;
+  el("next").disabled = !loaded || index === frames.length - 1;
+  el("play").disabled = frames.length < 2;
+  el("center").disabled = !loaded;
+  el("speed").disabled = !loaded;
+  el("slider").disabled = frames.length < 2;
+  el("slider").max = Math.max(0, frames.length - 1);
+  el("slider").value = Math.max(0, index);
+  el("turnLabel").value = loaded ? (index + 1) + " / " + frames.length : "— / —";
+  el("play").textContent = timer === null ? "Play" : "Pause";
+}
+function show(i) {
+  i = Math.min(frames.length - 1, Math.max(0, i));
+  if (i < 0)
+    return;
+  let start = index + 1;
+  if (i < index || !memory) {
+    start = 0;
+    priorRound = null;
+    memory = blank()
+  }
+  for (let j = start; j <= i; j++)
+    accumulate(frames[j]);
+  index = i;
+  sidebar(frames[i]);
+  controls();
+  draw();
+}
+function pause() {
+  if (timer !== null)
+    clearTimeout(timer);
+  timer = null;
+  controls()
+}
+function schedule() {
+  if (index >= frames.length - 1) {
+    pause();
+    return
+  }
+  const delay = frames[index + 1].ts - frames[index].ts;
+  timer = setTimeout(() => {
+    show(index + 1);
+    schedule()
+  }, Math.max(100, Math.min(3000, delay || 1500)) / Number(el("speed").value));
+  controls();
+}
+function toggle() {
+  if (timer !== null) {
+    pause();
+    return
+  }
+  if (frames.length < 2)
+    return;
+  if (index === frames.length - 1)
+    show(0);
+  schedule()
+}
+async function loadFile(file) {
+  if (!file)
+    return;
+  const seq = ++loading;
+  pause();
+  try {
+    const next = readFrames(await file.text());
+    if (seq !== loading)
+      return;
+    frames = next;
+    index = -1;
+    memory = null;
+    priorRound = null;
+    el("empty").hidden = true;
+    el("filename").classList.remove("issue");
+    el("filename").textContent = file.name;
+    show(0);
+    center()
+  } catch (e) {
+    if (seq !== loading)
+      return;
+    el("filename").classList.add("issue");
+    el("filename").textContent = e.message
+  }
+}
+el("file").onchange = e => {
+  loadFile(e.target.files[0]);
+  e.target.value = ""
+};
+for (const name of ["dragenter", "dragover"])
+  document.addEventListener(name, e => {
+    e.preventDefault();
+    el("stage").classList.add("drag")
+  });
+document.addEventListener("dragleave", e => {
+  if (!e.relatedTarget)
+    el("stage").classList.remove("drag")
+});
+document.addEventListener("drop", e => {
+  e.preventDefault();
+  el("stage").classList.remove("drag");
+  loadFile(e.dataTransfer.files[0])
+});
+el("prev").onclick = () => {
+  pause();
+  show(index - 1)
+};
+el("next").onclick = () => {
+  pause();
+  show(index + 1)
+};
+el("play").onclick = toggle;
+el("slider").oninput = e => {
+  pause();
+  show(Number(e.target.value))
+};
+el("speed").onchange = () => {
+  if (timer !== null) {
+    clearTimeout(timer);
+    schedule()
+  }
+};
+el("center").onclick = center;
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  const b = canvas.getBoundingClientRect(), dx = e.clientX - b.left - width / 2,
+        dy = e.clientY - b.top - height / 2, old = scale;
+  scale = Math.max(3, Math.min(100, scale * Math.exp(-.0015 * e.deltaY)));
+  cx += dx / old - dx / scale;
+  cy += dy / old - dy / scale;
+  el("zoom").textContent = Math.round(scale / 34 * 100) + "%";
+  draw()
+}, {passive: false});
+canvas.onpointerdown = e => {
+  grab = [e.clientX, e.clientY];
+  canvas.setPointerCapture(e.pointerId)
+};
+canvas.onpointerup = canvas.onpointercancel = () => {
+  grab = null
+};
+canvas.onpointermove = e => {
+  const b = canvas.getBoundingClientRect();
+  if (grab) {
+    cx -= (e.clientX - grab[0]) / scale;
+    cy -= (e.clientY - grab[1]) / scale;
+    grab = [e.clientX, e.clientY];
+    draw()
+  }
+  el("coord").textContent = index < 0 ?
+      "" :
+      "x " + Math.round(cx + (e.clientX - b.left - width / 2) / scale) + "   y " +
+          Math.round(cy + (e.clientY - b.top - height / 2) / scale)
+};
+canvas.onkeydown = e => {
+  if (e.key === " ") {
+    e.preventDefault();
+    toggle()
+  }
+  if (e.key === "ArrowLeft") {
+    pause();
+    show(index - 1)
+  }
+  if (e.key === "ArrowRight") {
+    pause();
+    show(index + 1)
+  }
+};
+sidebar(null);
+controls();
+new ResizeObserver(resize).observe(canvas);
+resize();
+
+</script>
+  </head>
+</html>

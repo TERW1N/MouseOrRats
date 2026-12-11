@@ -1,0 +1,189 @@
+package sim
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+
+	"datsescape/internal/game"
+	"datsescape/internal/record"
+	"datsescape/internal/rules"
+	"datsescape/internal/strategy"
+	"datsescape/internal/world"
+)
+
+// Snapshot gathers the union of personal views. Only the sight of the observing
+// mouse contributes its ID to seenBy. Stationary traps stay hidden until fired.
+func (e *Engine) Snapshot(ti int) game.Snapshot {
+	t := &e.teams[ti]
+	s := game.Snapshot{RoundID: e.roundID, Size: &[2]int{e.board.size, e.board.size}, TurnNo: e.turn, NextTurnIn: tick.Seconds(), Mice: []game.Mouse{}, Moves: t.moves, TrapEvents: t.events}
+	seen := make(map[point]bool)
+	var cells []point
+	observers := make([][]string, len(e.units))
+	for _, u := range e.units[ti*squad : (ti+1)*squad] {
+		if !u.live {
+			continue
+		}
+		s.Mice = append(s.Mice, u.Mouse)
+		var view []point
+		if ti < e.our {
+			view = e.vision(u.Mouse)
+		} else {
+			for dy := -rivalSight; dy <= rivalSight; dy++ {
+				for dx := -rivalSight; dx <= rivalSight; dx++ {
+					p := u.Position.Add(point{dx, dy})
+					if e.board.inSquare(p) && e.localSight(u.Mouse, p) {
+						view = append(view, p)
+					}
+				}
+			}
+		}
+		for _, p := range view {
+			if !seen[p] {
+				seen[p] = true
+				cells = append(cells, p)
+			}
+			if j, ok := e.occ[p]; ok && e.units[j].team != ti {
+				observers[j] = append(observers[j], u.ID)
+			}
+		}
+	}
+	slices.SortFunc(cells, comparePoint)
+	for _, p := range cells {
+		if !e.board.open(p) {
+			s.Walls = append(s.Walls, p)
+			continue
+		}
+		s.Cells = append(s.Cells, p)
+		if v, ok := e.board.loose[p]; ok {
+			for range v.Coins {
+				s.Coins = append(s.Coins, game.LootStack{p[0], p[1], 1})
+			}
+			for range v.Cheese {
+				s.Cheese = append(s.Cheese, game.LootStack{p[0], p[1], 1})
+			}
+			if v.Boots > 0 {
+				s.Boots = append(s.Boots, p)
+			}
+			if v.Belt > 0 {
+				s.Belts = append(s.Belts, p)
+			}
+			if v.Armor > 0 {
+				s.Armors = append(s.Armors, p)
+			}
+			if v.Cap > 0 {
+				s.Caps = append(s.Caps, p)
+			}
+		}
+		for _, b := range e.board.bags[p] {
+			v := game.LootBag{Position: p}
+			if b.owner == ti {
+				v.Coins, v.Cheese = b.Coins, b.Cheese
+				v.Boots, v.Belt, v.Armor, v.Cap = b.Boots, b.Belt, b.Armor, b.Cap
+			}
+			s.Bags = append(s.Bags, v)
+		}
+	}
+	for i, ids := range observers {
+		if len(ids) > 0 {
+			u := e.units[i]
+			s.Enemy = append(s.Enemy, game.EnemyMouse{Mouse: u.Mouse, TeamID: e.teams[u.team].Name, SeenBy: ids, Walked: u.walked})
+		}
+	}
+	for _, b := range e.board.balls {
+		if seen[b.pos] {
+			s.Traps = append(s.Traps, game.VisibleTrap{Position: b.pos, Facing: b.facing, Type: "ball", Active: e.turn >= b.again})
+		}
+	}
+	return s
+}
+
+type bot struct {
+	cfg     game.Config
+	tracker world.Tracker
+	planner strategy.Planner
+}
+
+// Baseline priors describe the 911 map. Scale them on other synthetic boards,
+// retaining deliberately different A/B config values and an explicit nil prior.
+func boardConfig(cfg game.Config, diameter int) game.Config {
+	base := game.DefaultConfig()
+	if cfg.PriorCenter != nil && *cfg.PriorCenter == *base.PriorCenter {
+		c := point{diameter / 2, diameter / 2}
+		cfg.PriorCenter = &c
+	}
+	if cfg.InitialRadius == base.InitialRadius {
+		cfg.InitialRadius *= float64(diameter/2) / 455
+	}
+	return cfg
+}
+func (b *bot) decide(ctx context.Context, e *Engine, ti int, s game.Snapshot) (game.TickDecision, []string, bool) {
+	wantLogs := b.tracker.Update(s, virtualTime(e.turn), virtualTime(e.last+1), b.cfg)
+	// A teleport may change neither HP nor the roster and omit trapEvents.
+	for _, m := range s.Moves {
+		if m.Reason == "teleport" || m.Reason == "trap" {
+			wantLogs = true
+		}
+	}
+	if wantLogs {
+		b.tracker.ApplyLogs(e.teams[ti].logs)
+	}
+	d, notes := rules.ValidateAndSanitize(&b.tracker.World, b.planner.Decide(ctx, &b.tracker.World, b.cfg))
+	b.tracker.Remember(d.Command)
+	return d, notes, wantLogs
+}
+
+func wireArena(s game.Snapshot) any {
+	pairs := func(stacks []game.LootStack) []point {
+		if stacks == nil {
+			return nil
+		}
+		p := make([]point, len(stacks))
+		for i, v := range stacks {
+			p[i] = point{v[0], v[1]}
+		}
+		return p
+	}
+	return struct {
+		game.Snapshot
+		Coins  []point `json:"coins"`
+		Cheese []point `json:"cheese"`
+	}{s, pairs(s.Coins), pairs(s.Cheese)}
+}
+func writeExchange(enc *json.Encoder, s game.Snapshot, kind string, req, resp any, debug *record.Debug) error {
+	rawReq, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	rawResp, err := json.Marshal(resp)
+	if err != nil {
+		return err
+	}
+	return enc.Encode(record.Entry{TS: virtualTime(s.TurnNo), Kind: kind, RoundID: s.RoundID, TurnNo: s.TurnNo, HTTPStatus: 200,
+		RawReq: rawReq, RawResp: rawResp, UnknownKeys: []string{}, Debug: debug})
+}
+func recordTurn(enc *json.Encoder, s game.Snapshot, d game.TickDecision, notes []string, b *bot, t *team, wantLogs bool) error {
+	if err := writeExchange(enc, s, "arena", nil, wireArena(s), nil); err != nil {
+		return err
+	}
+	if wantLogs {
+		if err := writeExchange(enc, s, "logs", nil, t.logs, nil); err != nil {
+			return err
+		}
+	}
+	if err := writeExchange(enc, s, "move", d.Command, struct {
+		Code int `json:"code"`
+	}{}, nil); err != nil {
+		return err
+	}
+	debug := record.Debug{Goals: d.Goals, Warnings: notes}
+	if b != nil {
+		w := &b.tracker.World
+		debug.Estimate = w.Estimate
+		debug.Spawns = b.tracker.Spawns
+		debug.Confirmed = w.Confirmed
+		debug.Candidates = w.Candidates
+		debug.Expedition = w.Expedition
+	}
+	return writeExchange(enc, s, "tick_summary", nil, nil, &debug)
+}

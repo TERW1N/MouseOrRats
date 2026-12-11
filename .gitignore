@@ -1,0 +1,11 @@
+.env
+.env.*
+*.jsonl
+logs/
+replays/
+bin/
+/bot
+.DS_Store
+docs/sample_arena.json
+known_exit.json
+*/known_exit.json

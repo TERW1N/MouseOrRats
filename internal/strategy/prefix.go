@@ -1,0 +1,417 @@
+package strategy
+
+import (
+	"math"
+	"slices"
+
+	"datsescape/internal/game"
+)
+
+// Keep a complete independent command before doing any work proportional to
+// map size. Returning the whole fallback also preserves its endpoint reservations.
+func (d *dispatch) fallback() game.TickDecision {
+	w := d.w
+	result := game.TickDecision{Command: game.Command{RoundID: w.RoundID, TurnNo: w.TurnNo}, Goals: make(map[string]game.Goal)}
+	claimed := make(map[game.Point]bool)
+	center := w.Estimate.Center
+	if !w.Estimate.Valid {
+		if size := w.MapSize(); size != [2]int{} {
+			center = game.Point{size[0] / 2, size[1] / 2}
+		} else if d.cfg.PriorCenter != nil {
+			center = *d.cfg.PriorCenter
+		}
+	}
+	for _, m := range w.Mice {
+		if m.HP <= 0 {
+			continue
+		}
+		best := math.MaxInt
+		var step game.Point
+		if m.Speed > 0 {
+			for _, dir := range game.Directions {
+				q := m.Position.Add(dir.Delta())
+				if !w.InBounds(q) || !w.Grid.CanStep(m.Position, q) || claimed[q] || !d.free(m, q) {
+					continue
+				}
+				score := 4 * q.Dist(center)
+				if w.Grid[q].Kind == game.Unknown {
+					score += 2
+				}
+				if w.BallDangerSoft[q] && m.Equipment.Cap == 0 {
+					score += 100
+				}
+				if score < best {
+					best, step = score, q
+				}
+			}
+		}
+		var path []game.Point
+		if best != math.MaxInt {
+			path = []game.Point{step}
+		} else if m.Speed > 0 && !d.free(m, m.Position) {
+			// Every safe neighbour may be a reserved endpoint. Cross an ally on
+			// known floor to reach the first free landing beyond it.
+			path = d.escapePath(m, claimed)
+		}
+		a, mode := defend(m, w.DashHits[m.Position], w.BallDangerHard[m.Position], len(path) > 0)
+		target := m.Position
+		if mode == "" {
+			if len(path) > 0 {
+				target = path[len(path)-1]
+				a.Path, mode = path, "fallback step"
+				claimed[target] = true
+			} else {
+				a.Facing, mode = m.Facing, "hold"
+				if a.Facing.Delta() == (game.Point{}) {
+					a.Facing = game.Up
+				}
+			}
+		}
+		a.ID = m.ID
+		result.Mice = append(result.Mice, a)
+		result.Goals[m.ID] = game.Goal{Mode: mode, Target: target}
+	}
+	return result
+}
+
+func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.Point {
+	type node struct {
+		p             game.Point
+		parent, steps int
+	}
+	nodes := []node{{p: m.Position, parent: -1}}
+	seen := map[game.Point]bool{m.Position: true}
+	bestDmg, bestParent := m.HP, -1
+	var bestEnd game.Point
+	for i := 0; i < len(nodes); i++ {
+		from := nodes[i]
+		if from.steps >= min(localRadius, m.Speed) {
+			continue
+		}
+		for _, dir := range game.Directions {
+			p := from.p.Add(dir.Delta())
+			if p == m.Position || !d.w.InBounds(p) || !d.w.Grid.CanStep(from.p, p) || d.w.Hazard(p, m.Equipment.Cap) {
+				continue
+			}
+			id := d.ends[p]
+			if !claimed[p] && (id == "" || id == m.ID) {
+				damage := incoming(d.w.DashHits[p], dir, m.Equipment.Armor > 0)
+				if m.ImmunityTurns > 0 {
+					damage = 0
+				}
+				if damage < bestDmg {
+					bestDmg, bestParent, bestEnd = damage, i, p
+					if damage == 0 {
+						break
+					}
+				}
+			}
+			if !seen[p] && d.w.Grid[p].Kind != game.Unknown {
+				nodes = append(nodes, node{p, i, from.steps + 1})
+			}
+			seen[p] = true
+		}
+		if bestDmg == 0 {
+			break
+		}
+	}
+	if bestParent < 0 {
+		return nil
+	}
+	path := make([]game.Point, nodes[bestParent].steps+1)
+	path[len(path)-1] = bestEnd
+	for k := bestParent; nodes[k].steps > 0; k = nodes[k].parent {
+		path[nodes[k].steps-1] = nodes[k].p
+	}
+	return path
+}
+
+type endpoint struct {
+	tier                     int
+	score                    int64
+	proximity, steps, parent int
+	end                      game.Point
+	facing                   game.Dir // A turn on the current cell.
+	valid                    bool
+}
+
+func (e endpoint) beats(b endpoint) bool {
+	if !b.valid || e.tier != b.tier {
+		return !b.valid || e.tier < b.tier
+	}
+	if e.score != b.score {
+		return e.score < b.score
+	}
+	if e.proximity != b.proximity {
+		return e.proximity < b.proximity
+	}
+	return e.steps < b.steps
+}
+
+// A clear ray and its two flanks approximate the forward field of view.
+// The blocked halo stops the ray before any array access can leave the grid.
+func (n *FlatNav) forwardView(end, delta, side int, downhill bool) (bonus int, opens bool) {
+	if downhill {
+		bonus = 3
+	}
+	i := end
+	for range 10 {
+		i += delta
+		if n.cost[i] == 0 {
+			break
+		}
+		if n.cellKind[i] == game.Unknown ||
+			n.cost[i+side] != 0 && n.cellKind[i+side] == game.Unknown ||
+			n.cost[i-side] != 0 && n.cellKind[i-side] == game.Unknown {
+			return bonus + 2, downhill
+		}
+	}
+	return bonus, false
+}
+
+// Exact nearby assignments use the known route to their particular landing.
+// Distant approaches share the Dial potential, including directed spawn doors.
+func (d *dispatch) waypoint(j *job) (game.Point, bool) {
+	m := j.mouse
+	precise := j.mode == "loot" || j.spawn || j.mode == "queue" ||
+		j.search != nil && j.search.steps(j.target) >= 0 && j.search.steps(j.target) <= m.Speed ||
+		j.mode == "search center" && m.Position.Dist(d.nav.center) <= m.Speed+game.ExitSize
+	if precise && j.search != nil {
+		if path := j.search.path(j.target, m.Speed); len(path) > 0 {
+			return path[len(path)-1], true
+		}
+	}
+	if !precise && d.barrierAhead(m) {
+		if p, ok := d.bypassWaypoint(m); ok {
+			return p, true
+		}
+	}
+	return j.target, precise
+}
+
+// A moving ball does not modify the shared wave. When a sweep cuts across its
+// descent, a speed-sized search alone can alternate between the two closest
+// safe cells forever. Look for a way around it in the 25-step neighbourhood.
+func (d *dispatch) barrierAhead(m game.Mouse) bool {
+	w, n := d.w, d.nav
+	start := n.distance(n.index(m.Position))
+	ahead := func(p game.Point) bool {
+		return m.Position.Dist(p) <= localRadius && n.distance(n.index(p)) < start
+	}
+	if m.Equipment.Cap == 0 {
+		for p := range w.BallDangerHard {
+			if ahead(p) {
+				return true
+			}
+		}
+		for p := range w.BallDangerSoft {
+			if ahead(p) {
+				return true
+			}
+		}
+	}
+	for p := range n.activeTraps {
+		if ahead(p) {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *dispatch) bypassWaypoint(m game.Mouse) (game.Point, bool) {
+	s, n := d.bypass, d.nav
+	s.build(n, m, localRadius, true, m.Equipment.Cap == 0)
+	best, remaining := int64(math.MaxInt64), unreachable
+	var goal game.Point
+	for _, slot := range s.order[1:s.count] {
+		q := s.point(int(slot))
+		i := n.index(q)
+		left, steps := n.distance(i), int(s.localDist[slot])
+		// Rejoin the field outside the local search, reach a source, or
+		// reveal a new frontier. An interior dead end certifies none of these.
+		if left == unreachable || steps < localRadius && left != 0 && n.cellKind[i] != game.Unknown {
+			continue
+		}
+		cost := int64(left) + int64(steps*floorCost)
+		if n.cellKind[i] == game.Unknown {
+			cost += fogCost - floorCost
+		}
+		if cost < best || cost == best && left < remaining {
+			best, remaining, goal = cost, left, q
+		}
+	}
+	if best == math.MaxInt64 {
+		return game.Point{}, false
+	}
+	path := s.path(goal, m.Speed)
+	return path[len(path)-1], true
+}
+
+func (d *dispatch) gradient(j *job, index int) []game.Point {
+	m, n, s := j.mouse, d.nav, d.bypass
+	goal, precise := d.waypoint(j)
+	soft := m.Equipment.Cap == 0 && len(d.w.BallDangerSoft) > 0
+	choose := func(avoidSoft bool) endpoint {
+		s.build(n, m, min(m.Speed, localRadius), false, avoidSoft)
+		return d.choosePrefix(j, index, goal, precise, avoidSoft)
+	}
+	best := choose(soft)
+	if soft && (!best.valid || best.tier >= 2 && d.free(m, m.Position) && !d.w.BallDangerSoft[m.Position]) {
+		// A ghost in the only forward corridor is a cost, never a permanent wall.
+		other := choose(false)
+		if other.valid && (!best.valid || other.tier < best.tier) {
+			best = other
+		} else {
+			best = choose(true) // Restore the parents belonging to the safe route.
+		}
+	}
+	if !best.valid {
+		return nil
+	}
+	if best.facing != "" {
+		j.action.Facing = best.facing
+		return nil
+	}
+	path := make([]game.Point, best.steps)
+	path[best.steps-1] = best.end
+	for k, i := best.steps-2, best.parent; k >= 0; k-- {
+		path[k] = s.point(i)
+		i = int(s.localParent[i])
+	}
+	if d.safePath(j, path) {
+		return path
+	}
+	return nil
+}
+
+func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avoidSoft bool) endpoint {
+	n, s, m := d.nav, d.bypass, j.mouse
+	start := n.index(m.Position)
+	if start < 0 {
+		return endpoint{}
+	}
+	distance := func(i int, p game.Point) int64 {
+		if precise {
+			return int64(p.Dist(goal)) * floorCost
+		}
+		if cost := n.distance(i); cost != unreachable {
+			return int64(cost)
+		}
+		return int64(unreachable) + int64(p.Dist(goal))*floorCost
+	}
+	originCost := distance(start, m.Position)
+	weighSoft := !avoidSoft && m.Equipment.Cap == 0 && len(d.w.BallDangerSoft) > 0
+	cautious := m.Pocket.Coins >= 2 || m.HP <= 75 && m.Equipment.Cap == 0
+	offsets := [4]int{-n.stride, 1, n.stride, -1}
+	localOffsets := [4]int{-localWidth, 1, localWidth, -1}
+	var best endpoint
+	for _, slot := range s.order[:s.count] {
+		parent := int(slot)
+		steps := int(s.localDist[parent]) + 1
+		if steps > min(localRadius, m.Speed) {
+			break
+		}
+		from := s.point(parent)
+		fromID := n.index(from)
+		for dir, delta := range offsets {
+			id := fromID + delta
+			if !n.canStep(fromID, id) {
+				continue
+			}
+			q := from.Add(game.Directions[dir].Delta())
+			fog := n.cellKind[id] == game.Unknown
+			if q == m.Position || !d.free(m, q) || avoidSoft && d.w.BallDangerSoft[q] {
+				continue
+			}
+			endSlot := parent + localOffsets[dir]
+			if s.stamp[endSlot] == s.localGen && int(s.localDist[endSlot]) < steps {
+				// A different predecessor may give the same endpoint a better
+				// facing. Reject it only when it actually revisits this path.
+				cyclic := false
+				for k := parent; k != localStart; k = int(s.localParent[k]) {
+					if k == endSlot {
+						cyclic = true
+						break
+					}
+				}
+				if cyclic {
+					continue
+				}
+			}
+			cost := distance(id, q)
+			improves := cost < originCost
+			if cautious && fog && !improves && !d.w.Hazard(m.Position, m.Equipment.Cap) {
+				continue
+			}
+			tier := 0
+			if !improves {
+				tier = 2
+			} else if cautious && fog {
+				tier = 1
+			}
+			score := cost * 4
+			if fog {
+				score += 5
+			}
+			// Differentiate equivalent routes of the rear scouts at forks.
+			if index >= 2 && len(d.leader) > 0 {
+				firstDir := dir
+				if parent != localStart {
+					firstDir = int(s.firstDir[parent])
+				}
+				if m.Position.Add(game.Directions[firstDir].Delta()) == d.leader[0] {
+					score += 25
+				}
+				if slices.Contains(d.leader, q) {
+					score += 6
+				}
+			}
+			if weighSoft {
+				exposure := s.softSteps[parent]
+				if d.w.BallDangerSoft[q] {
+					exposure++
+				}
+				score += 100 * int64(exposure)
+			}
+			if best.valid && tier >= best.tier && score-5 > best.score && (improves || fog || cost > originCost) {
+				continue
+			}
+			ahead := id + delta
+			downhill := n.cost[ahead] != 0 && (n.distance(ahead) < n.distance(id) || distance(ahead, q.Add(game.Directions[dir].Delta())) < cost)
+			bonus, opens := n.forwardView(id, delta, offsets[(dir+1)%4], downhill)
+			_, visited := d.w.Visits[q]
+			if cautious && !fog && !visited && opens && cost <= originCost {
+				tier = 0
+			}
+			e := endpoint{tier: tier, score: score - int64(bonus), proximity: q.Dist(j.target), steps: steps, parent: parent, end: q, valid: true}
+			if e.beats(best) {
+				best = e
+			}
+		}
+	}
+	// One rotation can expose the next corridor without spending a blind step.
+	// Once facing that way, the same rotation is ineligible on the next tick.
+	if cautious && (!best.valid || best.tier > 0) && d.free(m, m.Position) && !(avoidSoft && d.w.BallDangerSoft[m.Position]) {
+		// If our present facing already opens a downhill frontier, use the probe.
+		var turn game.Dir
+		for dir, delta := range offsets {
+			ahead := start + delta
+			face := game.Directions[dir]
+			if n.cost[ahead] == 0 {
+				continue
+			}
+			if _, opens := n.forwardView(start, delta, offsets[(dir+1)%4], distance(ahead, m.Position.Add(face.Delta())) < originCost); opens {
+				if face == m.Facing {
+					return best
+				}
+				if turn == "" {
+					turn = face
+				}
+			}
+		}
+		if turn != "" {
+			return endpoint{tier: 0, facing: turn, valid: true}
+		}
+	}
+	return best
+}

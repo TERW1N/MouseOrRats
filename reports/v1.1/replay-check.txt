@@ -1,0 +1,12 @@
+=== RUN   TestEvidenceFromSimulationRecording
+baseline sim-42: turns=900 paths=1531 prefix_violations=315 traversed_active_hazard=0 wall_through_899=17 evacs_through_899=0 final_unknown_steps=0 final_near_exit=0
+baseline sim-43: turns=900 paths=2011 prefix_violations=57 traversed_active_hazard=0 wall_through_899=33 evacs_through_899=2 final_unknown_steps=1 final_near_exit=0
+baseline sim-44: turns=900 paths=3084 prefix_violations=158 traversed_active_hazard=0 wall_through_899=60 evacs_through_899=6 final_unknown_steps=0 final_near_exit=1
+baseline sim-45: turns=900 paths=3118 prefix_violations=114 traversed_active_hazard=0 wall_through_899=73 evacs_through_899=7 final_unknown_steps=0 final_near_exit=0
+candidate sim-42: turns=900 paths=3996 prefix_violations=0 traversed_active_hazard=0 wall_through_899=5 evacs_through_899=0 final_unknown_steps=2 final_near_exit=0
+candidate sim-43: turns=900 paths=2353 prefix_violations=0 traversed_active_hazard=0 wall_through_899=5 evacs_through_899=4 final_unknown_steps=0 final_near_exit=0
+candidate sim-44: turns=900 paths=2038 prefix_violations=0 traversed_active_hazard=0 wall_through_899=1 evacs_through_899=8 final_unknown_steps=0 final_near_exit=0
+candidate sim-45: turns=900 paths=3673 prefix_violations=0 traversed_active_hazard=0 wall_through_899=9 evacs_through_899=11 final_unknown_steps=0 final_near_exit=0
+--- PASS: TestEvidenceFromSimulationRecording (2.77s)
+PASS
+ok  	datsescape/internal/strategy	3.050s

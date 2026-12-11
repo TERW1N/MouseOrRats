@@ -1,0 +1,17 @@
+{
+  "priorCenter": [455, 455],
+  "initialRadius": 442,
+  "radialWeight": 2.2,
+  "carryThreshold": 4,
+  "beltCarryThreshold": 6,
+  "safetyMargin": 5,
+  "turnSeconds": 1.5,
+  "lootMaxAge": 35,
+  "enableRecall": true,
+  "recallThreshold": 3,
+  "weights": {
+    "coins": 15, "cheese": 9, "bag": 18,
+    "boots": 42, "belt": 30, "armor": 17, "cap": 12,
+    "frontier": 5, "centerProgress": 0.35
+  }
+}

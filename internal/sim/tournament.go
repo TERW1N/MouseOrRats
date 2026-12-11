@@ -1,0 +1,335 @@
+package sim
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"datsescape/internal/game"
+)
+
+type Options struct {
+	Diameter, Turns, Teams, Rounds, Workers int
+	Seed                                    int64
+	Rules                                   Rules
+	Densities                               Densities
+	MeasureTurns                            bool
+	RecordTeam                              string
+}
+
+func Defaults() Options {
+	return Options{Diameter: 911, Turns: 900, Teams: 20, Rounds: 5, Workers: 4, Seed: 42, Rules: DefaultRules(), Densities: DefaultDensities()}
+}
+func (o Options) validate(botCount int) error {
+	if o.Diameter < 51 || o.Diameter%2 == 0 {
+		return fmt.Errorf("diameter must be odd and at least 51")
+	}
+	if botCount < 1 || botCount > 2 || o.Teams < botCount || o.Turns < 1 || o.Rounds < 1 || o.Workers < 1 {
+		return fmt.Errorf("require 1–2 configs, at least as many teams, and positive turns, rounds and workers")
+	}
+	if o.Rules.BallDisarmTurns < 0 {
+		return fmt.Errorf("ball disarm turns must be nonnegative")
+	}
+	r := o.Densities
+	for _, d := range []float64{r.Hatch, r.Teleport, r.Ball, r.Coin, r.Cheese, r.Gear} {
+		if math.IsNaN(d) || d < 0 || d > 1 {
+			return fmt.Errorf("densities must be probabilities in [0,1]")
+		}
+	}
+	if r.Hatch+r.Teleport > 1 {
+		return fmt.Errorf("total stationary trap density exceeds 1")
+	}
+	if float64(max(4, 2*o.Teams)) > 2*math.Pi*float64(o.Diameter/2-5)/10 {
+		return fmt.Errorf("too many teams for this perimeter")
+	}
+	return nil
+}
+func teamNames(n, ours int) []string {
+	names := make([]string, n)
+	for i := range names {
+		if i < ours {
+			names[i] = fmt.Sprintf("our-%d", i)
+		} else {
+			j := i - ours
+			names[i] = fmt.Sprintf("%s-%d", archetypes[j%3], j/3)
+		}
+	}
+	return names
+}
+
+type Row struct {
+	Stats
+	Rank, TournamentPoints                 int
+	NetPer100, DeliveryRatio, AvgTripTurns *float64
+}
+type Round struct {
+	Seed      int64
+	Rows      []Row
+	TurnTimes []time.Duration `json:"-"`
+}
+type Result struct {
+	Rounds  []Round
+	Overall []Row
+}
+
+func ratio(a, b int) *float64 {
+	if b == 0 {
+		return nil
+	}
+	v := float64(a) / float64(b)
+	return &v
+}
+func points(rank, score int) int {
+	if score == 0 || rank > 49 || rank < 1 {
+		return 0
+	}
+	if rank <= 6 {
+		return [...]int{150, 114, 89, 69, 58, 50}[rank-1]
+	}
+	return 51 - rank
+}
+func rankRows(rows []Row, turns int, overall bool) {
+	slices.SortFunc(rows, func(a, b Row) int {
+		value := cmp.Compare(b.Score, a.Score)
+		if overall {
+			value = cmp.Compare(b.TournamentPoints, a.TournamentPoints)
+		}
+		return cmp.Or(value, cmp.Compare(b.Kills, a.Kills), cmp.Compare(a.lost(), b.lost()), cmp.Compare(a.Steps, b.Steps), cmp.Compare(a.Name, b.Name))
+	})
+	for i := range rows {
+		r := &rows[i]
+		r.Rank = i + 1
+		if !overall {
+			r.TournamentPoints = points(r.Rank, r.Score)
+		}
+		r.NetPer100 = ratio(r.Score*100, turns)
+		r.DeliveryRatio = ratio(r.DeliveredCoins, r.PickedCoins)
+		r.AvgTripTurns = ratio(r.TripTurns, r.Trips)
+	}
+}
+func (s *Stats) add(v Stats) {
+	s.Score += v.Score
+	s.Kills += v.Kills
+	s.Steps += v.Steps
+	s.Evacuated += v.Evacuated
+	s.WallStops += v.WallStops
+	s.PickedCoins += v.PickedCoins
+	s.DeliveredCoins += v.DeliveredCoins
+	s.Trips += v.Trips
+	s.TripTurns += v.TripTurns
+	s.Invalid += v.Invalid
+	s.Losses.Hatch += v.Losses.Hatch
+	s.Losses.Ball += v.Losses.Ball
+	s.Losses.Enemy += v.Losses.Enemy
+	s.Losses.Spawn += v.Losses.Spawn
+	s.Losses.Recall += v.Losses.Recall
+}
+
+type match struct {
+	engine      *Engine
+	bots        []bot
+	rivals      []rival
+	commands    []game.Command
+	recordIndex int
+	encoder     *json.Encoder
+}
+
+func newMatch(o Options, configs []game.Config, overlay *Overlay, recordIndex int, out io.Writer) (*match, error) {
+	e, err := NewEngine(o, len(configs), overlay)
+	if err != nil {
+		return nil, err
+	}
+	m := &match{engine: e, bots: make([]bot, len(configs)), rivals: make([]rival, o.Teams-len(configs)), commands: make([]game.Command, o.Teams), recordIndex: recordIndex}
+	for i, cfg := range configs {
+		m.bots[i].cfg = boardConfig(cfg, o.Diameter)
+	}
+	for i := range m.rivals {
+		m.rivals[i].kind = i % len(archetypes)
+		m.rivals[i].rng = stream(o.Seed, 100+uint64(i))
+	}
+	if out != nil {
+		m.encoder = json.NewEncoder(out)
+	}
+	return m, nil
+}
+func (m *match) step(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e := m.engine
+	var f *ballForecast
+	if len(m.rivals) > 0 {
+		f = e.forecast()
+	}
+	for ti := range m.commands {
+		var s game.Snapshot
+		var d game.TickDecision
+		var notes []string
+		var b *bot
+		var logs bool
+		if ti < len(m.bots) {
+			s = e.Snapshot(ti)
+			b = &m.bots[ti]
+			d, notes, logs = b.decide(ctx, e, ti, s)
+		} else {
+			d.Command = m.rivals[ti-len(m.bots)].decide(e, ti, f)
+			if ti == m.recordIndex {
+				s = e.Snapshot(ti)
+			}
+		}
+		m.commands[ti] = d.Command
+		if ti == m.recordIndex {
+			if err := recordTurn(m.encoder, s, d, notes, b, &e.teams[ti], logs); err != nil {
+				return err
+			}
+		}
+	}
+	e.Step(m.commands)
+	return nil
+}
+func play(ctx context.Context, o Options, configs []game.Config, overlay *Overlay, recordIndex int, out io.Writer) (Round, error) {
+	m, err := newMatch(o, configs, overlay, recordIndex, out)
+	if err != nil {
+		return Round{}, err
+	}
+	var times []time.Duration
+	if o.MeasureTurns {
+		times = make([]time.Duration, 0, o.Turns)
+	}
+	for m.engine.turn <= o.Turns {
+		var start time.Time
+		if o.MeasureTurns {
+			start = time.Now()
+		}
+		if err := m.step(ctx); err != nil {
+			return Round{}, err
+		}
+		if o.MeasureTurns {
+			times = append(times, time.Since(start))
+		}
+	}
+	rows := make([]Row, o.Teams)
+	for i, t := range m.engine.teams {
+		rows[i].Stats = t.Stats
+	}
+	rankRows(rows, o.Turns, false)
+	return Round{Seed: o.Seed, Rows: rows, TurnTimes: times}, nil
+}
+
+// Run isolates each round and merges standings and optional recordings in seed
+// order. Multi-worker recordings are spooled to disk rather than held in RAM.
+func Run(ctx context.Context, o Options, configs []game.Config, overlay *Overlay, out io.Writer) (Result, error) {
+	if err := o.validate(len(configs)); err != nil {
+		return Result{}, err
+	}
+	names := teamNames(o.Teams, len(configs))
+	recordIndex := -1
+	if o.RecordTeam != "" {
+		recordIndex = slices.Index(names, o.RecordTeam)
+		if recordIndex < 0 || out == nil {
+			return Result{}, fmt.Errorf("unknown record team %q or missing output", o.RecordTeam)
+		}
+	}
+	result := Result{Rounds: make([]Round, o.Rounds), Overall: make([]Row, o.Teams)}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan int, o.Rounds)
+	for i := range o.Rounds {
+		jobs <- i
+	}
+	close(jobs)
+	errs := make([]error, o.Rounds)
+	parts := make([]string, o.Rounds)
+	defer func() {
+		for _, p := range parts {
+			if p != "" {
+				_ = os.Remove(p)
+			}
+		}
+	}()
+	var wg sync.WaitGroup
+	worker := func() {
+		defer wg.Done()
+		for i := range jobs {
+			if ctx.Err() != nil {
+				return
+			}
+			var file *os.File
+			var w io.Writer
+			var buf *bufio.Writer
+			if recordIndex >= 0 {
+				w = out
+				if o.Rounds > 1 {
+					file, errs[i] = os.CreateTemp("", "dats-sim-round-*.jsonl")
+					if errs[i] != nil {
+						cancel()
+						return
+					}
+					parts[i] = file.Name()
+					w = file
+				}
+				buf = bufio.NewWriter(w)
+				w = buf
+			}
+			roundOptions := o
+			roundOptions.Seed += int64(i)
+			result.Rounds[i], errs[i] = play(ctx, roundOptions, configs, overlay, recordIndex, w)
+			if buf != nil {
+				errs[i] = errors.Join(errs[i], buf.Flush())
+			}
+			if file != nil {
+				errs[i] = errors.Join(errs[i], file.Close())
+			}
+			if errs[i] != nil {
+				cancel()
+				return
+			}
+		}
+	}
+	for range min(o.Workers, o.Rounds) {
+		wg.Add(1)
+		go worker()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil && !errors.Is(err, context.Canceled) {
+			return Result{}, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	indices := make(map[string]int, len(names))
+	for i, name := range names {
+		indices[name] = i
+		result.Overall[i].Name = name
+	}
+	for i, r := range result.Rounds {
+		for _, row := range r.Rows {
+			sum := &result.Overall[indices[row.Name]]
+			sum.add(row.Stats)
+			sum.TournamentPoints += row.TournamentPoints
+		}
+		if parts[i] != "" {
+			f, err := os.Open(parts[i])
+			if err != nil {
+				return Result{}, err
+			}
+			_, err = io.Copy(out, f)
+			if err = errors.Join(err, f.Close()); err != nil {
+				return Result{}, err
+			}
+		}
+	}
+	rankRows(result.Overall, o.Rounds*o.Turns, true)
+	return result, nil
+}

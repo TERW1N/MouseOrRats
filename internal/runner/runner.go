@@ -1,0 +1,342 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"datsescape/internal/api"
+	"datsescape/internal/game"
+	"datsescape/internal/record"
+	"datsescape/internal/rules"
+	"datsescape/internal/world"
+)
+
+type API interface {
+	GetRounds(context.Context) (api.RoundsResp, api.RawHTTP, error)
+	GetArena(context.Context) (api.ArenaResp, api.RawHTTP, error)
+	PostMove(context.Context, api.MoveReq) (api.MoveResp, api.RawHTTP, error)
+	GetLogs(context.Context) ([]api.LogMessage, api.RawHTTP, error)
+}
+type Runner struct {
+	BaseURL  string
+	API      API
+	Config   *game.ConfigFile
+	Planner  game.Planner
+	Recorder *record.Recorder
+	Out      io.Writer
+	Log      *log.Logger
+}
+type schedule struct {
+	active       bool
+	end          time.Time
+	offset, wait time.Duration
+}
+
+func scheduleFrom(r api.RoundsResp, received time.Time) schedule {
+	now := r.Now
+	if now.IsZero() {
+		now = received
+	}
+	s := schedule{offset: now.Sub(received), wait: 7 * time.Second}
+	for _, round := range r.Rounds {
+		if round.Status == "active" {
+			s.active, s.end = true, round.EndAt
+			return s
+		}
+		until := round.StartAt.Sub(now)
+		if until > 0 && until < s.wait {
+			s.wait = until
+		}
+	}
+	return s
+}
+func decide(ctx context.Context, p game.Planner, w *game.World, cfg game.Config) (game.TickDecision, []string) {
+	budget, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer cancel()
+	d := p.Decide(budget, w, cfg)
+	d, notes := rules.ValidateAndSanitize(w, d)
+	if budget.Err() != nil {
+		notes = append(notes, "planner deadline reached")
+	}
+	return d, notes
+}
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(max(0, d))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+func sleepAfterTurn(ctx context.Context, received time.Time, next float64) error {
+	if next <= 0 {
+		return sleep(ctx, 150*time.Millisecond)
+	}
+	return sleep(ctx, time.Until(received.Add(time.Duration(next*float64(time.Second))+50*time.Millisecond)))
+}
+func receivedAt(raw api.RawHTTP) time.Time {
+	if raw.TS.IsZero() {
+		return time.Now()
+	}
+	return raw.TS.Add(raw.Latency)
+}
+func summary(out io.Writer, w *game.World, rtt time.Duration, notes []string) {
+	coins, problems := 0, len(notes)
+	for _, m := range w.Mice {
+		coins += m.Pocket.Coins
+	}
+	for _, m := range w.Moves {
+		if !m.Completed || m.Reason != "" {
+			problems++
+		}
+	}
+	exit := "?"
+	switch {
+	case len(w.Confirmed) > 0:
+		exit = fmt.Sprintf("confirmed%v", w.Confirmed[0])
+	case len(w.Candidates) > 0:
+		exit = fmt.Sprintf("candidate%v", w.Candidates[0])
+	case w.Estimate.Valid:
+		exit = fmt.Sprintf("~%v", w.Estimate.Center)
+	}
+	fmt.Fprintf(out, "[%d] mice=%d coins=%d knownCells=%d exit=%s rtt=%dms nextIn=%.2fs reasonErrors=%d\n",
+		w.TurnNo, len(w.Mice), coins, len(w.Grid), exit, rtt.Milliseconds(), w.NextTurnIn, problems)
+}
+func (r *Runner) Run(ctx context.Context) (err error) {
+	var t world.Tracker
+	var live *roundTelemetry
+	var wantLogs bool
+	summaryPath := filepath.Join(r.Recorder.Dir(), "live_summary.json")
+	flushSummary := func() {
+		if live == nil || live.id == "" || live.id != t.World.RoundID {
+			return
+		}
+		if err := live.write(summaryPath, &t); err != nil {
+			r.Log.Printf("live_summary.json warning: %v", err)
+		}
+	}
+	appendHTTP := func(e record.Entry) error {
+		if live != nil {
+			live.observe(e)
+		}
+		return r.Recorder.Append(e)
+	}
+	defer func() {
+		flushSummary()
+		if closeErr := r.Recorder.Close(); closeErr != nil {
+			if errors.Is(err, context.Canceled) {
+				err = closeErr
+			} else {
+				err = errors.Join(err, closeErr)
+			}
+		}
+	}()
+	exitPath := filepath.Join(r.Recorder.Dir(), "known_exit.json")
+	known, loadErr := readKnownExit(exitPath)
+	if loadErr != nil {
+		r.Log.Printf("load known exit: %v", loadErr)
+	}
+	saved := known
+	base := strings.TrimRight(r.BaseURL, "/")
+	var sched schedule
+	var refresh time.Time
+	for ctx.Err() == nil {
+		var rounds *record.Entry
+		if !time.Now().Before(refresh) {
+			resp, raw, err := r.API.GetRounds(ctx)
+			entry := record.Exchange("rounds", t.World.RoundID, t.World.TurnNo, raw, err)
+			rounds = &entry
+			sched = scheduleFrom(resp, receivedAt(raw))
+			if err != nil || !sched.active {
+				if e := appendHTTP(entry); e != nil {
+					return e
+				}
+				if err == nil && !sched.active {
+					flushSummary()
+					live = nil
+				}
+				if err != nil {
+					if raw.Status == 401 || raw.Status == 403 {
+						return err
+					}
+					r.Log.Printf("rounds: %v", err)
+				}
+				if err := sleep(ctx, sched.wait); err != nil {
+					return err
+				}
+				continue
+			}
+			refresh = time.Now().Add(time.Minute)
+			if !sched.end.IsZero() {
+				refresh = minTime(refresh, sched.end.Add(-sched.offset))
+			}
+		}
+		s, raw, arenaErr := r.API.GetArena(ctx)
+		id, turn := t.World.RoundID, t.World.TurnNo
+		if arenaErr == nil {
+			id, turn = s.RoundID, s.TurnNo
+		}
+		if arenaErr == nil && live != nil && live.id != "" && live.id != id {
+			flushSummary()
+			live = nil
+		}
+		if live == nil {
+			live = &roundTelemetry{unknownKeys: make(map[string]bool)}
+			wantLogs = false
+		}
+		if arenaErr == nil && live.id == "" {
+			live.id, live.nextSummary = id, (turn+4)/5*5
+		}
+		if rounds != nil {
+			rounds.RoundID, rounds.TurnNo = id, turn
+			if err := appendHTTP(*rounds); err != nil {
+				return err
+			}
+		}
+		arenaEntry := record.Exchange("arena", id, turn, raw, arenaErr)
+		if arenaErr == nil && (id != t.World.RoundID || turn > t.World.TurnNo) {
+			if err := r.Config.Reload(); err != nil {
+				r.Log.Printf("config warning: %v; using last valid settings", err)
+			}
+			if id != t.World.RoundID {
+				known.seed(&t, base, s)
+				if len(t.World.Confirmed) > 0 || t.ExitHint != nil {
+					arenaEntry.Debug = &record.Debug{Confirmed: t.World.Confirmed}
+					if t.ExitHint != nil {
+						arenaEntry.Debug.Estimate = game.Estimate{Valid: true, Center: *t.ExitHint, Method: "cached exit hint"}
+					}
+				}
+			}
+		}
+		if err := appendHTTP(arenaEntry); err != nil {
+			return err
+		}
+		if arenaErr != nil {
+			if raw.Status == 401 || raw.Status == 403 {
+				return arenaErr
+			}
+			r.Log.Printf("arena: %v", arenaErr)
+			if raw.Status == 400 || raw.Status == 404 {
+				refresh = time.Time{}
+			}
+			if err := sleep(ctx, time.Second); err != nil {
+				return err
+			}
+			continue
+		}
+		received := receivedAt(raw)
+		if t.World.RoundID == id && t.World.TurnNo >= turn {
+			if err := sleepAfterTurn(ctx, received, s.NextTurnIn); err != nil {
+				return err
+			}
+			continue
+		}
+		cfg := r.Config.Value
+		end := sched.end
+		if t.World.RoundID != "" && t.World.RoundID != id && rounds == nil {
+			// The opaque arena ID can change before the cached schedule expires.
+			// Refresh on the next poll and avoid using the old endAt this turn.
+			refresh = time.Time{}
+			end = time.Time{}
+		}
+		hadConfirmed := len(t.World.Confirmed) > 0
+		wantLogs = t.Update(s, received.Add(sched.offset), end, cfg) || wantLogs
+		for _, m := range s.Moves {
+			if m.Reason == "invalid" {
+				live.invalidMoves++
+			}
+		}
+		d, notes := decide(ctx, r.Planner, &t.World, cfg)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		for _, n := range notes {
+			r.Log.Print(n)
+		}
+		_, move, moveErr := r.API.PostMove(ctx, d.Command)
+		if err := appendHTTP(record.Exchange("move", id, turn, move, moveErr)); err != nil {
+			return err
+		}
+		if moveErr == nil {
+			t.Remember(d.Command)
+		} else {
+			r.Log.Printf("move [%d]: %v", turn, moveErr)
+			notes = append(notes, moveErr.Error())
+		}
+		wantLogs = wantLogs || slices.ContainsFunc(s.Moves, moveNeedsLogs)
+		if wantLogs && ctx.Err() == nil {
+			logs, exchange, e := r.API.GetLogs(ctx)
+			if err := appendHTTP(record.Exchange("logs", id, turn, exchange, e)); err != nil {
+				return err
+			}
+			if e == nil {
+				t.ApplyLogs(logs)
+				wantLogs = t.PendingDisappearances() > 0
+			} else {
+				r.Log.Printf("logs: %v", e)
+			}
+		}
+		w := &t.World
+		if len(w.Confirmed) > 0 || hadConfirmed {
+			known = knownExit{BaseURL: base, MapSize: w.MapSize(), MapScaleHint: w.Estimate.Radius, ConfirmedCells: slices.Clone(w.Confirmed)}
+		}
+		if !known.equal(saved) {
+			if err := writeKnownExit(exitPath, known); err != nil {
+				r.Log.Printf("save known exit: %v", err)
+			} else {
+				saved = known
+			}
+		}
+		e := record.Entry{Kind: "tick_summary", TS: time.Now(), RoundID: id, TurnNo: turn, LatencyMs: float64(raw.Latency) / float64(time.Millisecond),
+			Debug: &record.Debug{Goals: d.Goals, Estimate: w.Estimate, Candidates: w.Candidates, Confirmed: w.Confirmed, Spawns: t.Spawns, Expedition: w.Expedition, Warnings: notes}}
+		if err := r.Recorder.Append(e); err != nil {
+			return err
+		}
+		if turn >= live.nextSummary {
+			flushSummary()
+			live.nextSummary = turn - turn%5 + 5
+		}
+		summary(r.Out, w, raw.Latency, notes)
+		if moveErr != nil {
+			if move.Status == 401 || move.Status == 403 {
+				return moveErr
+			}
+			// Re-read the arena immediately. A duplicate snapshot is never posted twice.
+			continue
+		}
+		if err := sleepAfterTurn(ctx, received, s.NextTurnIn); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func moveNeedsLogs(m game.MoveResult) bool {
+	if m.Action == "recall" {
+		return true
+	}
+	switch m.Reason {
+	case "invalid", "trap", "teleport", "dead", "recalled":
+		return true
+	case "wall", "border", "spawn", "collision":
+		return false
+	default:
+		return !m.Completed && m.Steps < m.Requested
+	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
