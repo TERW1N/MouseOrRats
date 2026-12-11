@@ -22,16 +22,19 @@ type API interface {
 	GetRounds(context.Context) (api.RoundsResp, api.RawHTTP, error)
 	GetArena(context.Context) (api.ArenaResp, api.RawHTTP, error)
 	PostMove(context.Context, api.MoveReq) (api.MoveResp, api.RawHTTP, error)
+	PostMoveDelay() time.Duration
 	GetLogs(context.Context) ([]api.LogMessage, api.RawHTTP, error)
 }
 type Runner struct {
-	BaseURL  string
-	API      API
-	Config   *game.ConfigFile
-	Planner  game.Planner
-	Recorder *record.Recorder
-	Out      io.Writer
-	Log      *log.Logger
+	BaseURL             string
+	API                 API
+	Config              *game.ConfigFile
+	Planner             game.Planner
+	Recorder            *record.Recorder
+	Out                 io.Writer
+	Log                 *log.Logger
+	postRTTs            [20]time.Duration
+	postCount, nextPost int
 }
 type schedule struct {
 	active       bool
@@ -58,18 +61,41 @@ func scheduleFrom(r api.RoundsResp, received time.Time) schedule {
 	return s
 }
 
-const plannerBudget = 350 * time.Millisecond
 const earlyLogTimeout = 220 * time.Millisecond
 const plannerReserve = 250 * time.Millisecond
 const postReserve = 150 * time.Millisecond
 const moveMargin = 40 * time.Millisecond
 
+func (r *Runner) observePost(raw api.RawHTTP) {
+	if raw.ColdConnection || raw.Latency <= 0 {
+		return
+	}
+	r.postRTTs[r.nextPost] = raw.Latency
+	r.nextPost = (r.nextPost + 1) % len(r.postRTTs)
+	r.postCount = min(r.postCount+1, len(r.postRTTs))
+}
+
+func (r *Runner) postRTT() time.Duration {
+	if r.postCount == 0 {
+		return 50 * time.Millisecond
+	}
+	samples := r.postRTTs
+	slices.Sort(samples[:r.postCount])
+	return max(20*time.Millisecond, samples[r.postCount-1-r.postCount/20])
+}
+
+func planDeadline(now, turnEnd time.Time, postBudget time.Duration) time.Time {
+	deadline := turnEnd.Add(-postBudget)
+	if !deadline.After(now) && turnEnd.Add(-moveMargin).Sub(now) >= 60*time.Millisecond {
+		return now.Add(15 * time.Millisecond)
+	}
+	return deadline
+}
+
 func decide(ctx context.Context, p game.Planner, w *game.World, cfg game.Config) (game.TickDecision, []string) {
-	budget, cancel := context.WithTimeout(ctx, plannerBudget)
-	defer cancel()
-	d := p.Decide(budget, w, cfg)
+	d := p.Decide(ctx, w, cfg)
 	d, notes := rules.ValidateAndSanitize(w, d)
-	if budget.Err() != nil {
+	if ctx.Err() != nil {
 		notes = append(notes, "planner deadline reached")
 	}
 	return d, notes
@@ -295,21 +321,19 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 		if deadline, ok := ctx.Deadline(); ok {
 			turnEnd = minTime(turnEnd, deadline)
 		}
-		rtt := raw.Latency
-		if rounds != nil {
-			rtt = max(rtt, time.Duration(rounds.LatencyMs*float64(time.Millisecond)))
-		}
+		postRTT := r.postRTT()
+		postBudget := func() time.Duration { return postReserve + postRTT + r.API.PostMoveDelay() }
 		polled := false
 		if quota, ok := r.API.(interface{ PreMoveLogDelay() time.Duration }); early && ok {
-			reserve := earlyLogTimeout + plannerReserve + postReserve + rtt
+			const reserve = earlyLogTimeout + plannerReserve
 			delay := quota.PreMoveLogDelay()
-			if time.Until(turnEnd) >= delay+reserve {
+			if time.Until(turnEnd) >= delay+reserve+postBudget() {
 				if delay > 0 {
 					if err := sleep(ctx, delay); err != nil {
 						return err
 					}
 				}
-				if time.Until(turnEnd) >= reserve && quota.PreMoveLogDelay() == 0 {
+				if time.Until(turnEnd) >= reserve+postBudget() && quota.PreMoveLogDelay() == 0 {
 					short, cancel := context.WithTimeout(ctx, earlyLogTimeout)
 					err := pollLogs(short)
 					cancel()
@@ -320,7 +344,7 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 				}
 			}
 		}
-		planCtx, endPlan := context.WithDeadline(ctx, turnEnd.Add(-postReserve-rtt))
+		planCtx, endPlan := context.WithDeadline(ctx, planDeadline(time.Now(), turnEnd, postBudget()))
 		d, notes := decide(planCtx, r.Planner, &t.World, cfg)
 		endPlan()
 		if ctx.Err() != nil {
@@ -340,6 +364,7 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 			return err
 		}
 		if moveErr == nil {
+			r.observePost(move)
 			t.Remember(d.Command)
 		} else {
 			r.Log.Printf("move [%d]: %v", turn, moveErr)

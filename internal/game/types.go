@@ -301,6 +301,9 @@ type Expedition struct {
 }
 type World struct {
 	Snapshot
+	MouseSpawn         map[string]SpawnState
+	MouseSpawnGroup    map[string]int
+	MouseSpawnStart    map[string]Point
 	LastAccepted       Command // Sanitized, accepted by the server. Check round and turn before use.
 	NewLoot            []Point // Newly observed or replenished piles in this arena.
 	Grid               Grid

@@ -68,17 +68,23 @@ func (l *limiter) wait(ctx context.Context) error {
 // runner owns the client serially. The second slot is reserved for its move,
 // even if the logs response and the planner both finish immediately.
 func (l *limiter) pairDelay(now time.Time) time.Duration {
+	return l.peekDelay(now, 2)
+}
+
+// A quote neither consumes a token nor shifts the rolling request window.
+func (l *limiter) peekDelay(now time.Time, slots int) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if now.Before(l.updated) {
 		now = l.updated
 	}
 	tokens := math.Min(2, l.tokens+now.Sub(l.updated).Seconds()*requestsPerSecond)
-	delay := time.Duration(math.Ceil((2 - tokens) * float64(time.Second) / requestsPerSecond))
-	if n := len(l.recent); n >= 2 {
-		delay = max(delay, l.recent[n-2].Add(time.Second).Sub(now))
+	delay := time.Duration(math.Ceil((float64(slots) - tokens) * float64(time.Second) / requestsPerSecond))
+	if i := len(l.recent) + slots - 4; i >= 0 {
+		delay = max(delay, l.recent[i].Add(time.Second).Sub(now))
 	}
-	return delay
+	return max(0, delay)
 }
 
 func (c *Client) PreMoveLogDelay() time.Duration { return c.limit.pairDelay(time.Now()) }
+func (c *Client) PostMoveDelay() time.Duration   { return c.limit.peekDelay(time.Now(), 1) }

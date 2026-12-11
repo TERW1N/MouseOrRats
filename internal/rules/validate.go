@@ -136,7 +136,8 @@ func sanitize(w *game.World, m game.Mouse, a game.MouseAction) (game.MouseAction
 		}
 		clean.Facing = a.Facing
 	}
-	from := m.Position
+	movement := w.StepsFor(m)
+	from, crossed := m.Position, false
 	for i, p := range a.Path {
 		var reason string
 		switch {
@@ -144,7 +145,7 @@ func sanitize(w *game.World, m game.Mouse, a game.MouseAction) (game.MouseAction
 			reason = "speed exceeded"
 		case from.Dist(p) != 1:
 			reason = "nonadjacent step"
-		case !w.InBounds(p) || !w.Grid.CanStep(from, p):
+		case !movement.CanStep(from, p, crossed):
 			reason = "wall or spawn entry"
 		case w.StepHazard(p, m.Equipment.Cap) || game.BallDamage(w.BallContacts(m.Position, a.Path[:i+1])-w.BallParking[p], m.Equipment.Cap) > 0:
 			reason = "active trap or ball"
@@ -154,7 +155,7 @@ func sanitize(w *game.World, m game.Mouse, a game.MouseAction) (game.MouseAction
 			break
 		}
 		clean.Path = append(clean.Path, p)
-		from = p
+		from, crossed = p, crossed || movement.OutsideAt(p)
 	}
 	land := safeLanding(w, m, clean.Path)
 	if len(land) != len(clean.Path) {
@@ -190,9 +191,11 @@ func emergencyPath(w *game.World, m game.Mouse, actions map[string]game.MouseAct
 		occupied[enemy.Position] = true
 	}
 	type node struct {
-		p    game.Point
-		path []game.Point
+		p       game.Point
+		path    []game.Point
+		crossed bool
 	}
+	movement := w.StepsFor(m)
 	seen := map[game.Point]bool{m.Position: true}
 	queue := []node{{p: m.Position}}
 	var forced []game.Point
@@ -203,7 +206,7 @@ func emergencyPath(w *game.World, m game.Mouse, actions map[string]game.MouseAct
 		}
 		for _, dir := range game.Directions {
 			p := from.p.Add(dir.Delta())
-			if seen[p] || !w.InBounds(p) || !w.Grid.CanStep(from.p, p) || w.StepHazard(p, m.Equipment.Cap) {
+			if seen[p] || !movement.CanStep(from.p, p, from.crossed) || w.StepHazard(p, m.Equipment.Cap) {
 				continue
 			}
 			path := append(slices.Clone(from.path), p)
@@ -221,7 +224,7 @@ func emergencyPath(w *game.World, m game.Mouse, actions map[string]game.MouseAct
 				}
 			}
 			if w.Grid[p].Kind != game.Unknown {
-				queue = append(queue, node{p, path})
+				queue = append(queue, node{p, path, from.crossed || movement.OutsideAt(p)})
 			}
 		}
 	}

@@ -24,7 +24,7 @@ func TestCourierAvoidsLandingInsideReturningSweep(t *testing.T) {
 	}
 	d := dispatch{w: w}
 	w.TrapsKnown[p{3, 0}] = game.Trap{Type: "hatch", ActiveAgainTurn: w.TurnNo + 1}
-	if !d.trappedByNextSweep(mouse, p{4, 0}) {
+	if !d.trappedByNextSweep(mouse, p{4, 0}, false) {
 		t.Fatal("only side opening is a reactivating hatch")
 	}
 }
@@ -83,7 +83,7 @@ func TestPinchWallChangesAndGeometricExclusions(t *testing.T) {
 	}
 	wall(right, game.Wall)
 	n.sync(w, cfg)
-	if cost(q) != pinchUnknownCost || !n.canStep(n.index(q.Add(p{0, -1})), n.index(q)) {
+	if cost(q) != pinchUnknownCost || !n.mouseStep(w.StepsFor(game.Mouse{}), q.Add(p{0, -1}), q, n.index(q), false) {
 		t.Fatal("soft pinch", cost(q))
 	}
 	wall(left, game.Floor)

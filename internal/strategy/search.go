@@ -11,6 +11,7 @@ type localSearch struct {
 	center                 game.Point
 	localDist, localParent [localSize]int32
 	firstDir, softSteps    [localSize]uint8
+	crossed                [localSize]bool
 	stamp                  [localSize]uint32
 	trailCost              [localSize]float64
 	localGen               uint32
@@ -72,6 +73,8 @@ func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft 
 	offset := [4]int{-localWidth, 1, localWidth, -1}
 	stride := [4]int{-n.stride, 1, n.stride, -1}
 	w := n.world
+	movement := w.StepsFor(m)
+	s.crossed[localStart] = false
 	weighSoft := !avoidSoft && m.Equipment.Cap == 0 && len(w.BallDangerSoft) > 0
 	s.softSteps[localStart], s.trailCost[localStart] = 0, 0
 	penalty := 0
@@ -97,11 +100,11 @@ func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft 
 			if seen && ((!weighSoft && penalty == 0) || int(s.localDist[j]) != steps) {
 				continue
 			}
-			if !n.canStep(from, to) || !fog && n.cellKind[to] == game.Unknown {
+			q := s.point(j)
+			if !n.mouseStep(movement, p, q, to, s.crossed[i]) || !fog && n.cellKind[to] == game.Unknown {
 				continue
 			}
 			if hazards {
-				q := s.point(j)
 				// A way around a sweep must clear it along the whole detour.
 				// Otherwise each replanning step can turn back toward the same
 				// blocked corridor as soon as the ball is beyond one move.
@@ -117,7 +120,6 @@ func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft 
 				}
 			}
 			risk := s.softSteps[i]
-			q := s.point(j)
 			if weighSoft && steps <= m.Speed && w.BallDangerSoft[q] {
 				risk++
 			}
@@ -126,6 +128,7 @@ func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft 
 				continue
 			}
 			s.softSteps[j], s.trailCost[j] = risk, trail
+			s.crossed[j] = s.crossed[i] || movement.OutsideAt(q)
 			s.localParent[j], s.localDist[j], s.stamp[j] = int32(i), int32(steps), s.localGen
 			s.firstDir[j] = s.firstDir[i]
 			if i == localStart {

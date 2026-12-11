@@ -25,7 +25,9 @@ func Replay(ctx context.Context, in io.Reader, out io.Writer, p game.Planner, cf
 			return nil
 		}
 		pending = false
-		d, notes := decide(ctx, p, &t.World, cfg)
+		planCtx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+		d, notes := decide(planCtx, p, &t.World, cfg)
+		cancel()
 		summary(out, &t.World, latency, notes)
 		return json.NewEncoder(out).Encode(d.Command)
 	}

@@ -50,6 +50,7 @@ func (f *fixtureAPI) GetArena(context.Context) (api.ArenaResp, api.RawHTTP, erro
 	f.arenasRead++
 	return a, raw(200, a), nil
 }
+func (f *fixtureAPI) PostMoveDelay() time.Duration { return 0 }
 func (f *fixtureAPI) PostMove(_ context.Context, cmd api.MoveReq) (api.MoveResp, api.RawHTTP, error) {
 	f.sequence = append(f.sequence, "move")
 	f.posts++

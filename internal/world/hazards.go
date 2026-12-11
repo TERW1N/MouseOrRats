@@ -257,13 +257,14 @@ func ProjectDashes(w *game.World) {
 			direction++
 		}
 		front := []game.Point{enemy.Position}
+		movement := w.StepsFor(enemy.Mouse)
 		seen := map[game.Point]bool{enemy.Position: true}
 		for i := 0; i <= reach && len(front) > 0; i++ {
 			var next []game.Point
 			for _, p := range front {
 				hit := p.Add(d)
 				rel := hit.Sub(enemy.Position)
-				if rel[0]*d[0]+rel[1]*d[1] >= 0 && w.Grid.CanStep(p, hit) {
+				if rel[0]*d[0]+rel[1]*d[1] >= 0 && movement.CanStep(p, hit, false) {
 					w.DashDanger[hit] = true
 					hits := w.DashHits[hit]
 					hits[direction]++
@@ -274,7 +275,7 @@ func ProjectDashes(w *game.World) {
 				}
 				for _, dir := range game.Directions {
 					q := p.Add(dir.Delta())
-					if !seen[q] && w.Grid.CanStep(p, q) {
+					if !seen[q] && movement.CanStep(p, q, false) {
 						seen[q] = true
 						next = append(next, q)
 					}

@@ -117,10 +117,14 @@ type spawnSite struct {
 }
 
 func (t *Tracker) siteFor(p game.Point) int {
+	nearest, distance := -1, 6
 	for i, s := range t.sites {
-		if s.anchor.Dist(p) <= 5 {
-			return i
+		if d := s.anchor.Dist(p); d < distance {
+			nearest, distance = i, d
 		}
+	}
+	if nearest >= 0 {
+		return nearest
 	}
 	t.sites = append(t.sites, spawnSite{anchor: p, group: len(t.sites) + 1})
 	t.geometryDirty = true
@@ -150,20 +154,75 @@ func (t *Tracker) onRim(p game.Point) bool {
 
 // A direct server report also identifies a room on legacy arenas without size.
 func (t *Tracker) observeSpawn(p game.Point) {
-	if t.World.MapSize() != [2]int{} && !t.onRim(p) {
+	if !t.World.InBounds(p) || t.World.Grid[p].Kind == game.ExitConfirmed {
 		return
+	}
+	if cell := t.World.Grid[p]; cell.Kind == game.Spawn {
+		t.markSpawn(p, cell.SpawnGroup)
+		return
+	}
+	for _, dir := range game.Directions {
+		if cell := t.World.Grid[p.Add(dir.Delta())]; cell.Kind == game.Spawn {
+			t.markSpawn(p, cell.SpawnGroup)
+			return
+		}
 	}
 	i := t.siteFor(p)
 	t.markSpawn(p, t.sites[i].group)
 }
 
-func (t *Tracker) startRoom(mice []game.Mouse, first bool) {
-	for _, m := range mice {
-		if m.ImmunityTurns > 0 || m.HP <= 0 || !t.onRim(m.Position) {
+func (t *Tracker) confirmRoom(id string, p game.Point) {
+	w := &t.World
+	if !w.InBounds(p) {
+		return
+	}
+	if group := w.MouseSpawnGroup[id]; group != 0 {
+		t.markSpawn(p, group)
+	} else {
+		t.observeSpawn(p)
+	}
+	cell := w.Grid[p]
+	if cell.Kind != game.Spawn {
+		return
+	}
+	if _, known := w.MouseSpawnStart[id]; !known {
+		w.MouseSpawnStart[id], w.MouseSpawnGroup[id] = p, cell.SpawnGroup
+	}
+	// A delayed damage/respawn line still describes the historical cell.
+	if w.MouseSpawn[id] != game.SpawnOutside {
+		w.MouseSpawn[id] = game.SpawnInside
+		for _, m := range w.Mice {
+			if m.ID == id && (m.ImmunityTurns > 0 || m.Position.Dist(w.MouseSpawnStart[id]) > 12) {
+				w.MouseSpawn[id] = game.SpawnOutside
+			}
+		}
+	}
+}
+
+func (t *Tracker) updateMouseSpawn(prev, s game.Snapshot) {
+	w := &t.World
+	for _, m := range s.Mice {
+		if m.HP <= 0 || w.MouseSpawn[m.ID] == game.SpawnOutside {
 			continue
 		}
-		if first || m.HP == 100 && m.Pocket == (game.Pocket{}) && m.Equipment == (game.Equipment{}) {
-			t.observeSpawn(m.Position)
+		start, started := w.MouseSpawnStart[m.ID]
+		if m.ImmunityTurns > 0 || started && m.Position.Dist(start) > 12 {
+			w.MouseSpawn[m.ID] = game.SpawnOutside
+			continue
+		}
+		_, seen := w.MouseSpawn[m.ID]
+		if seen && s.TurnNo != 1 {
+			continue
+		}
+		rim := t.onRim(m.Position)
+		maze := m.HP < 100 || m.Pocket != (game.Pocket{}) || m.Equipment != (game.Equipment{})
+		switch {
+		case rim && (s.TurnNo == 1 || prev.RoundID == s.RoundID && !maze):
+			t.confirmRoom(m.ID, m.Position)
+		case s.TurnNo > 1 && (maze || s.MapSize() != [2]int{} && !rim):
+			w.MouseSpawn[m.ID] = game.SpawnOutside
+		default:
+			w.MouseSpawn[m.ID] = game.SpawnUnknown
 		}
 	}
 }

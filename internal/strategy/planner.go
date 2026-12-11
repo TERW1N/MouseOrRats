@@ -85,7 +85,9 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 			continue
 		}
 		cargo += m.Pocket.Coins
-		j := job{route: p.routes[m.ID], mouse: m, search: &p.local[i], spawn: w.Grid[m.Position].Kind == game.Spawn && m.ImmunityTurns == 0}
+		state := w.MouseSpawn[m.ID]
+		j := job{route: p.routes[m.ID], mouse: m, search: &p.local[i], spawn: m.ImmunityTurns == 0 &&
+			(state == game.SpawnInside || state == game.SpawnUnknown && w.Grid[m.Position].Kind == game.Spawn)}
 		if r := j.route; r.hasEscapeGoal {
 			id := p.nav.index(r.escapeGoal)
 			if id < 0 || p.nav.cost[id] == 0 || p.nav.cost[id] == pinchUnknownCost {
@@ -115,7 +117,7 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 			j.target = m.Position
 			defending = true
 		} else {
-			j.search.build(&p.nav, m, localRadius, false, false, d.trailPenalty(m))
+			j.search.build(&p.nav, m, localRadius, j.spawn, false, d.trailPenalty(m))
 		}
 		d.jobs = append(d.jobs, j)
 	}
@@ -273,12 +275,12 @@ func (d *dispatch) matchNearby(spawn bool) {
 					break
 				}
 				p := s.point(int(id))
-				if d.w.Grid[p].Kind != game.Spawn && d.free(m, p) {
+				if d.spawnGoalRank(m, p) <= outwardFog && d.free(m, p) && d.safePath(j, s.path(p, m.Speed)) {
 					options[i] = append(options[i], p)
 				}
 			}
 			slices.SortStableFunc(options[i], func(a, b game.Point) int {
-				return cmp.Compare(d.nav.distance(d.nav.index(a)), d.nav.distance(d.nav.index(b)))
+				return d.compareSpawnGoals(m, a, b)
 			})
 		} else {
 			for _, p := range d.w.Confirmed {
@@ -303,6 +305,19 @@ func (d *dispatch) matchNearby(spawn bool) {
 	owners := make(map[game.Point]int)
 	var match func(int, map[game.Point]bool) bool
 	match = func(i int, seen map[game.Point]bool) bool {
+		if spawn {
+			// Preserve a peer's deep landing when this mouse can already
+			// claim an equally visible free cell of its own.
+			for _, p := range options[i] {
+				if d.w.Grid[p].Kind == game.Unknown {
+					break
+				}
+				if _, taken := owners[p]; !taken && !seen[p] {
+					owners[p] = i
+					return true
+				}
+			}
+		}
 		for _, p := range options[i] {
 			if seen[p] {
 				continue
@@ -521,6 +536,8 @@ func (d *dispatch) nearest(j *job, cells []game.Point) (game.Point, bool) {
 // its connected part of the exit square. This never launches another wave.
 func (d *dispatch) farLanding(m game.Mouse) (game.Point, bool) {
 	n := d.nav
+	movement := d.w.StepsFor(m)
+	crossed := false
 	i := n.index(m.Position)
 	cost := n.distance(i)
 	if cost == unreachable || cost <= localRadius*floorCost {
@@ -531,7 +548,7 @@ func (d *dispatch) farLanding(m game.Mouse) (game.Point, bool) {
 		next := -1
 		for _, step := range offsets {
 			j := i + step
-			if n.canStep(i, j) && n.distance(j) == cost-n.entryCost(j) {
+			if n.mouseStep(movement, n.point(i), n.point(j), j, crossed) && n.distance(j) == cost-n.entryCost(j) {
 				next = j
 				break
 			}
@@ -540,6 +557,7 @@ func (d *dispatch) farLanding(m game.Mouse) (game.Point, bool) {
 			return game.Point{}, false
 		}
 		i, cost = next, n.distance(next)
+		crossed = crossed || movement.OutsideAt(n.point(i))
 	}
 	source := n.point(i)
 	lo, hi := game.ExitBounds(n.goals)
@@ -557,7 +575,7 @@ func (d *dispatch) farLanding(m game.Mouse) (game.Point, bool) {
 			if q[0] < lo[0] || q[0] > hi[0] || q[1] < lo[1] || q[1] > hi[1] || reached[slot(q)] {
 				continue
 			}
-			if n.canStep(n.index(p), n.index(q)) {
+			if n.mouseStep(movement, p, q, n.index(q), crossed) {
 				reached[slot(q)], queue[tail] = true, q
 				tail++
 			}
@@ -657,10 +675,13 @@ func (d *dispatch) safePath(j *job, path []game.Point) bool {
 	if game.BallDamage(d.w.BallContacts(j.mouse.Position, path), j.mouse.Equipment.Cap) > 0 {
 		return false
 	}
+	movement := d.w.StepsFor(j.mouse)
+	from, crossed := j.mouse.Position, false
 	for i, p := range path {
-		if d.w.StepHazard(p, j.mouse.Equipment.Cap) || i+1 < len(path) && d.w.Grid[p].Kind == game.Unknown {
+		if !movement.CanStep(from, p, crossed) || d.w.StepHazard(p, j.mouse.Equipment.Cap) || i+1 < len(path) && d.w.Grid[p].Kind == game.Unknown {
 			return false
 		}
+		from, crossed = p, crossed || movement.OutsideAt(p)
 	}
 	return true
 }
@@ -669,13 +690,20 @@ func (d *dispatch) move(index int) {
 	j := &d.jobs[index]
 	m := j.mouse
 	if j.action.Heal == 0 && j.action.Facing == "" && m.Speed > 0 {
-		if j.mode == "" {
-			d.destination(j)
+		if j.spawn {
+			j.action.Path = d.leaveSpawn(j)
+		} else {
+			if j.mode == "" {
+				d.destination(j)
+			}
+			if j.target != m.Position || !d.free(m, m.Position) || j.mode == "search center" || j.mode == "loot" {
+				j.action.Path = d.gradient(j, index)
+			}
 		}
-		if j.target != m.Position || !d.free(m, m.Position) || j.mode == "search center" || j.mode == "loot" {
-			j.action.Path = d.gradient(j, index)
-			if len(j.action.Path) == 0 && j.action.Facing == "" && !d.free(m, m.Position) {
-				j.action.Path = d.escapePath(m, nil)
+		if len(j.action.Path) == 0 && j.action.Facing == "" && !d.free(m, m.Position) {
+			j.action.Path = d.escapePath(m, nil)
+			if j.spawn && len(j.action.Path) > 0 {
+				j.target = j.action.Path[len(j.action.Path)-1]
 			}
 		}
 	}

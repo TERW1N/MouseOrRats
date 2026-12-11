@@ -25,23 +25,38 @@ func (d *dispatch) fallback() game.TickDecision {
 		if m.HP <= 0 {
 			continue
 		}
-		best := math.MaxInt
+		best, bestRadial := math.MaxInt, math.MaxInt
+		bestRank := 2
+		movement := w.StepsFor(m)
+		inside := w.MouseSpawn[m.ID] == game.SpawnInside && m.ImmunityTurns == 0
 		var step game.Point
 		if m.Speed > 0 {
 			for _, dir := range game.Directions {
 				q := m.Position.Add(dir.Delta())
-				if !w.InBounds(q) || !w.Grid.CanStep(m.Position, q) || claimed[q] || !d.free(m, q) {
+				if !w.CanMouseStep(m, m.Position, q) || claimed[q] || !d.free(m, q) || w.StepHazard(q, m.Equipment.Cap) {
 					continue
 				}
 				score := 4 * q.Dist(center)
+				radial := 0
+				if inside {
+					// Resolve a Manhattan tie in favor of the inward axis of the rim.
+					delta := q.Sub(center)
+					radial = delta[0]*delta[0] + delta[1]*delta[1]
+				}
 				if w.Grid[q].Kind == game.Unknown {
 					score += 2
 				}
 				if w.BallDangerSoft[q] && m.Equipment.Cap == 0 {
 					score += 100
 				}
-				if score < best {
-					best, step = score, q
+				rank := 1
+				if inside && w.Grid[q].Kind != game.Spawn && !movement.RoomGap(q) &&
+					(movement.OutsideAt(q) || d.nav != nil && d.nav.world == w && d.nav.round == w.RoundID &&
+						d.nav.version == w.GridVersion && d.nav.distance(d.nav.index(q)) < unreachable) {
+					rank = 0
+				}
+				if rank < bestRank || rank == bestRank && (score < best || score == best && radial < bestRadial) {
+					bestRank, best, bestRadial, step = rank, score, radial, q
 				}
 			}
 		}
@@ -81,7 +96,9 @@ func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.
 	type node struct {
 		p             game.Point
 		parent, steps int
+		crossed       bool
 	}
+	movement := d.w.StepsFor(m)
 	nodes := []node{{p: m.Position, parent: -1}}
 	seen := map[game.Point]bool{m.Position: true}
 	bestDmg, bestParent := m.HP, -1
@@ -96,7 +113,7 @@ func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.
 		}
 		for _, dir := range game.Directions {
 			p := from.p.Add(dir.Delta())
-			if p == m.Position || !d.w.InBounds(p) || !d.w.Grid.CanStep(from.p, p) || d.w.StepHazard(p, m.Equipment.Cap) {
+			if p == m.Position || !movement.CanStep(from.p, p, from.crossed) || d.w.StepHazard(p, m.Equipment.Cap) {
 				continue
 			}
 			// The fallback tree can cross two different ball legs with a cap.
@@ -130,7 +147,7 @@ func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.
 				}
 			}
 			if !seen[p] && d.w.Grid[p].Kind != game.Unknown {
-				nodes = append(nodes, node{p, i, from.steps + 1})
+				nodes = append(nodes, node{p, i, from.steps + 1, from.crossed || movement.OutsideAt(p)})
 			}
 			seen[p] = true
 		}
@@ -342,14 +359,17 @@ func (d *dispatch) finishPrefix(j *job, path []game.Point) []game.Point {
 		if last >= 2 {
 			from = path[last-2]
 		}
-		if probe.Sub(corner) != corner.Sub(from) && !d.w.BallDangerSoft[corner] && !d.trappedByNextSweep(m, corner) &&
+		movement := d.w.StepsFor(m)
+		crossed := slices.ContainsFunc(path[:last], movement.OutsideAt)
+		if probe.Sub(corner) != corner.Sub(from) && !d.w.BallDangerSoft[corner] && !d.trappedByNextSweep(m, corner, crossed) &&
 			(m.ImmunityTurns > 0 || !d.w.DashDanger[corner]) {
 			// Stop where lateral sight can resolve a blind bend. An observed
 			// opening beyond it already supports taking the single fog step.
 			opening := false
+			crossed = crossed || movement.OutsideAt(probe)
 			for _, dir := range game.Directions {
 				p := probe.Add(dir.Delta())
-				if p != corner && d.w.Grid[p].Kind != game.Unknown && d.w.Grid.CanStep(probe, p) {
+				if p != corner && d.w.Grid[p].Kind != game.Unknown && movement.CanStep(probe, p, crossed) {
 					opening = true
 					break
 				}
@@ -367,14 +387,16 @@ func (d *dispatch) finishPrefix(j *job, path []game.Point) []game.Point {
 
 // Transit is safe this turn. Only the landing matters if the returning ball
 // will cover it and every known first step out is swept, walled or trapped.
-func (d *dispatch) trappedByNextSweep(m game.Mouse, p game.Point) bool {
+func (d *dispatch) trappedByNextSweep(m game.Mouse, p game.Point, crossed bool) bool {
 	w := d.w
 	if !w.NextBallSweep[p] || m.Equipment.Cap > 0 || w.Grid[p].Kind == game.ExitConfirmed {
 		return false
 	}
+	movement := w.StepsFor(m)
+	crossed = crossed || movement.OutsideAt(p)
 	for _, dir := range game.Directions {
 		q := p.Add(dir.Delta())
-		if !w.InBounds(q) || w.Grid[q].Kind == game.Unknown || !w.Grid.CanStep(p, q) || w.NextBallSweep[q] {
+		if w.Grid[q].Kind == game.Unknown || !movement.CanStep(p, q, crossed) || w.NextBallSweep[q] {
 			continue
 		}
 		if trap, known := w.TrapsKnown[q]; !known || trap.ActiveAgainTurn > w.TurnNo+1 {
@@ -386,6 +408,7 @@ func (d *dispatch) trappedByNextSweep(m game.Mouse, p game.Point) bool {
 
 func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avoidSoft bool) endpoint {
 	n, s, m := d.nav, d.bypass, j.mouse
+	movement := d.w.StepsFor(m)
 	start := n.index(m.Position)
 	if start < 0 {
 		return endpoint{}
@@ -417,10 +440,10 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 		fromID := n.index(from)
 		for dir, delta := range offsets {
 			id := fromID + delta
-			if !n.canStep(fromID, id) {
+			q := from.Add(game.Directions[dir].Delta())
+			if !n.mouseStep(movement, from, q, id, s.crossed[parent]) {
 				continue
 			}
-			q := from.Add(game.Directions[dir].Delta())
 			fog := n.cellKind[id] == game.Unknown
 			if q == m.Position || !d.free(m, q) || avoidSoft && d.w.BallDangerSoft[q] {
 				continue
@@ -533,7 +556,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 			if cautious && !fog && !visited && opens && cost <= originCost {
 				tier = 0
 			}
-			if d.trappedByNextSweep(m, q) {
+			if d.trappedByNextSweep(m, q, s.crossed[parent]) {
 				tier += 4
 			}
 			e := endpoint{tier: tier, score: score - int64(bonus), proximity: q.Dist(j.target), steps: steps, parent: parent, end: q, valid: true}

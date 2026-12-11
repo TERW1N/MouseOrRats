@@ -506,45 +506,52 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 		// their tails locally instead of writing slice headers per cell.
 		floorBucket, fogBucket := (current+floorCost)&(bucketCount-1), (current+fogCost)&(bucketCount-1)
 		floor, fog := n.buckets[floorBucket], n.buckets[fogBucket]
+		offer := func(j int, weight int32) {
+			dist[j] = -current - 1
+			v := int32(j)
+			switch weight {
+			case fogCost:
+				fog = append(fog, v)
+			case floorCost:
+				floor = append(floor, v)
+			case spawnFlag | floorCost:
+				floor = append(floor, ^v)
+			default:
+				if weight&spawnFlag != 0 {
+					v = ^v
+					weight &^= spawnFlag
+				}
+				dest := (current + weight) & (bucketCount - 1)
+				n.buckets[dest] = append(n.buckets[dest], v)
+			}
+			queued++
+		}
 		for _, id := range batch {
 			i := int(id)
-			steps := offsets[:]
-			var roomOffsets [4]int
 			if i < 0 {
 				i = ^i
-				steps = roomOffsets[:0]
 				group := w.Grid[n.point(i)].SpawnGroup
 				for _, step := range offsets {
 					j := i + step
-					if n.cellKind[j] == game.Spawn && w.Grid[n.point(j)].SpawnGroup == group {
-						steps = append(steps, step)
+					if weight := dist[j]; weight > 0 && n.cellKind[j] == game.Spawn && w.Grid[n.point(j)].SpawnGroup == group {
+						offer(j, weight)
 					}
 				}
+				continue
 			}
-			for _, step := range steps {
-				j := i + step
-				weight := dist[j]
-				if weight <= 0 {
-					continue
-				}
-				dist[j] = -current - 1
-				v := int32(j)
-				switch weight {
-				case fogCost:
-					fog = append(fog, v)
-				case floorCost:
-					floor = append(floor, v)
-				case spawnFlag | floorCost:
-					floor = append(floor, ^v)
-				default:
-					if weight&spawnFlag != 0 {
-						v = ^v
-						weight &^= spawnFlag
-					}
-					dest := (current + weight) & (bucketCount - 1)
-					n.buckets[dest] = append(n.buckets[dest], v)
-				}
-				queued++
+			// Most neighbours have already received an offer. The four
+			// direct probes avoid a variable-length loop on every maze cell.
+			if j := i - n.stride; dist[j] > 0 {
+				offer(j, dist[j])
+			}
+			if j := i + 1; dist[j] > 0 {
+				offer(j, dist[j])
+			}
+			if j := i + n.stride; dist[j] > 0 {
+				offer(j, dist[j])
+			}
+			if j := i - 1; dist[j] > 0 {
+				offer(j, dist[j])
 			}
 		}
 		n.buckets[floorBucket], n.buckets[fogBucket], n.buckets[b] = floor, fog, batch[:0]
@@ -565,12 +572,7 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 	n.cachedKey, n.cached = n.key, len(n.mouseCells) == 0 && ctx.Err() == nil
 }
 
-func (n *FlatNav) canStep(from, to int) bool {
-	if from < 0 || uint(to) >= uint(len(n.cost)) || n.cost[to] == 0 {
-		return false
-	}
-	if n.cellKind[to] != game.Spawn {
-		return true
-	}
-	return n.cellKind[from] == game.Spawn && n.world.Grid[n.point(from)].SpawnGroup == n.world.Grid[n.point(to)].SpawnGroup
+func (n *FlatNav) mouseStep(s game.MouseSteps, from, to game.Point, id int, crossed bool) bool {
+	// The halo and circular fog mask also exclude off-board probes.
+	return uint(id) < uint(len(n.cost)) && n.cost[id] != 0 && s.CanEnter(from, to, n.cellKind[id], crossed)
 }

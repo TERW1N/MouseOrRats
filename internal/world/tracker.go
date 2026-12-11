@@ -92,6 +92,7 @@ func (t *Tracker) reset(s game.Snapshot, cfg game.Config) {
 	*t = Tracker{
 		inheritedExit: len(confirmed) > 0, candidateBase: make(map[game.Point]game.CellKind),
 		World: game.World{Grid: make(game.Grid), Loot: make(map[game.Point]game.Loot), TrapsKnown: make(map[game.Point]game.Trap),
+			MouseSpawn: make(map[string]game.SpawnState), MouseSpawnGroup: make(map[string]int), MouseSpawnStart: make(map[string]game.Point),
 			BagBlocked: make(map[string]map[game.Point]string), Confirmed: confirmed,
 			OwnSafe: make(map[game.Point]bool), EnemySafe: make(map[game.Point]bool), Visits: make(map[game.Point]int), TurnDuration: time.Duration(cfg.TurnSeconds * float64(time.Second))},
 		trapStops: make(map[mouseTurn]game.Point), blockedSteps: make(map[mouseTurn]game.Point),
@@ -194,6 +195,9 @@ func (t *Tracker) UpdateTimed(s game.Snapshot, now, end time.Time, cfg game.Conf
 	var boundary []game.Point
 	for _, m := range s.Moves {
 		path, accepted := paths[m.MouseID]
+		if m.Reason == "spawn" {
+			w.MouseSpawn[m.MouseID] = game.SpawnOutside
+		}
 		t.observeMoveTrap(m, path)
 		if accepted && m.Steps >= 0 && m.Steps <= len(path) {
 			n := m.Steps
@@ -299,12 +303,10 @@ func (t *Tracker) UpdateTimed(s game.Snapshot, now, end time.Time, cfg game.Conf
 		e.Losses, e.Evacuated, e.DeliveredCoins, e.PendingDisappearances = 0, 0, 0, 0
 		t.tripScores = append(t.tripScores, tripScore{})
 	}
-	if s.TurnNo == 1 || prev.RoundID == s.RoundID && survivors == 0 {
-		t.startRoom(s.Mice, s.TurnNo == 1)
-	}
+	t.updateMouseSpawn(prev, s)
 	for _, l := range t.earlySpawnLogs {
 		when, _ := time.Parse(time.RFC3339Nano, l.Time)
-		t.applySpawnLog(strings.ToLower(l.Message), t.loggedTrapTurn(when))
+		t.applySpawnLog(l.Message, t.loggedTrapTurn(when))
 	}
 	t.earlySpawnLogs = t.earlySpawnLogs[:0]
 	t.updateEstimate(cfg, boundary)
@@ -757,13 +759,13 @@ func (t *Tracker) ApplyLogs(logs []api.LogMessage) {
 					// the exact stop reported in this arena for the same mouse.
 					for _, move := range t.World.Moves {
 						if move.Position != nil && *move.Position == *pos && move.Steps < move.Requested &&
-							strings.HasPrefix(msg, "mouse "+move.MouseID+" ") {
+							strings.HasPrefix(msg, "mouse "+strings.ToLower(move.MouseID)+" ") {
 							spawnTurn = t.World.TurnNo - 1
 							break
 						}
 					}
 				}
-				t.applySpawnLog(msg, spawnTurn)
+				t.applySpawnLog(l.Message, spawnTurn)
 			}
 		}
 		words := strings.Fields(msg)
@@ -843,15 +845,29 @@ func (t *Tracker) bufferEvacuation(id string, when time.Time) {
 func (t *Tracker) applySpawnLog(msg string, turn int) {
 	words := strings.Fields(msg)
 	id := ""
-	if len(words) > 1 && words[0] == "mouse" {
+	if len(words) > 1 && strings.EqualFold(words[0], "mouse") {
 		id = words[1]
+	}
+	msg = strings.ToLower(msg)
+	blocked := strings.Contains(msg, "cannot enter respawn room")
+	if blocked && id != "" {
+		t.World.MouseSpawn[id] = game.SpawnOutside
+	}
+	if id != "" && strings.Contains(msg, "took spawn damage") {
+		if p := firstLogPoint(msg, false); p != nil {
+			t.confirmRoom(id, *p)
+			return
+		}
 	}
 	if turn < 0 || len(t.arenaTimes) == 0 {
 		return
 	}
 	i := turn - t.arenaTimes[0].turn
+	if i < 0 || i+1 >= len(t.arenaTimes) {
+		return
+	}
 	switch {
-	case strings.Contains(msg, "cannot enter respawn room"):
+	case blocked:
 		if match := logSteps.FindStringSubmatch(msg); match != nil {
 			steps, stepErr := strconv.Atoi(match[1])
 			requested, countErr := strconv.Atoi(match[2])
@@ -873,14 +889,16 @@ func (t *Tracker) applySpawnLog(msg string, turn int) {
 		}
 	case strings.Contains(msg, "respawned") && strings.Contains(msg, "in respawn room"):
 		for _, m := range t.arenaTimes[i+1].mice {
-			if id == "" || m.ID == id {
-				t.startRoom([]game.Mouse{m}, false)
+			cohort := id == "" && m.HP == 100 && m.Pocket == (game.Pocket{}) && m.Equipment == (game.Equipment{}) &&
+				(t.World.MapSize() == [2]int{} || t.onRim(m.Position))
+			if (cohort || m.ID == id) && m.ImmunityTurns == 0 && m.HP > 0 {
+				t.confirmRoom(m.ID, m.Position)
 			}
 		}
 	case strings.Contains(msg, "took spawn damage"):
 		for _, m := range t.arenaTimes[i].mice {
 			if m.ID == id {
-				t.observeSpawn(m.Position)
+				t.confirmRoom(id, m.Position)
 			}
 		}
 	}

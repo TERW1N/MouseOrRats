@@ -8,21 +8,24 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 const DefaultBaseURL = "http://games-test.datsteam.dev"
 
 type RawHTTP struct {
-	TS          time.Time
-	Status      int
-	Latency     time.Duration
-	RawReq      json.RawMessage
-	RawResp     json.RawMessage
-	UnknownKeys []string
-	ParseErr    string
+	TS             time.Time
+	Status         int
+	Latency        time.Duration
+	ColdConnection bool // A move that opened a fresh connection is not a warm RTT sample.
+	RawReq         json.RawMessage
+	RawResp        json.RawMessage
+	UnknownKeys    []string
+	ParseErr       string
 }
 type Client struct {
 	baseURL string
@@ -116,7 +119,13 @@ func (c *Client) exchange(ctx context.Context, method, path string, body, out an
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	var cold atomic.Bool
+	if method == http.MethodPost {
+		trace := &httptrace.ClientTrace{GotConn: func(c httptrace.GotConnInfo) { cold.Store(!c.Reused) }}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	}
 	res, err := c.http.Do(req)
+	raw.ColdConnection = cold.Load()
 	if err != nil {
 		raw.Latency = time.Since(start)
 		if ctx.Err() != nil {

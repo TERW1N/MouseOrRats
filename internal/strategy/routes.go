@@ -171,7 +171,7 @@ func (p *Planner) syncRoutes(w *game.World) {
 		} else {
 			r.CollisionStreak = 0
 		}
-		loop := r.observeEnd(&p.nav, w, m)
+		period := r.observeEnd(&p.nav, w, m)
 		r.StallStreak++
 		r.best = min(r.best, dist)
 		if r.checkpoint-r.best >= 4 {
@@ -180,9 +180,9 @@ func (p *Planner) syncRoutes(w *game.World) {
 		if r.escapeUntil != 0 && w.TurnNo >= r.escapeUntil {
 			r.endEscape()
 			r.best, r.checkpoint = dist, dist
-		} else if r.escapeUntil == 0 && (r.StallStreak >= 10 || r.CollisionStreak >= 2 || loop) {
+		} else if r.escapeUntil == 0 && (r.StallStreak >= 10 || r.CollisionStreak >= 2 || period >= 3) {
 			r.pocket, r.escapeUntil = m.Position, w.TurnNo+maxEscapeTurns
-			if !loop {
+			if period < 3 {
 				r.pockets[r.nextPocket] = stalePocket{m.Position, w.TurnNo + 50}
 				r.nextPocket = (r.nextPocket + 1) % len(r.pockets)
 			}
@@ -207,7 +207,7 @@ func (r *routeState) endEscape() {
 
 // Only discoveries local to this mouse interrupt its cycle history. A scout
 // on the far side of the map can neither hide a loop nor lift its penalty.
-func (r *routeState) observeEnd(n *FlatNav, w *game.World, m game.Mouse) bool {
+func (r *routeState) observeEnd(n *FlatNav, w *game.World, m game.Mouse) int {
 	for q, until := range r.loopSectors {
 		if until <= w.TurnNo {
 			delete(r.loopSectors, q)
@@ -237,10 +237,15 @@ func (r *routeState) observeEnd(n *FlatNav, w *game.World, m game.Mouse) bool {
 	now := routeVisit{end: m.Position, turn: w.TurnNo, discoveries: r.discoveries, loot: r.lootChanges, observed: true}
 	size := len(r.recentEnds)
 	r.recentEnds[now.turn%size] = now
-	if r.escapeUntil != 0 {
-		return false
+	if r.escapeUntil != 0 && r.hasEscapeGoal {
+		// The committed escape already measures progress along its local
+		// path. Let it resolve the obstruction before choosing another.
+		return 0
 	}
 	for age := 1; age <= 20 && age <= now.turn; age++ {
+		if age > 2 && r.escapeUntil != 0 {
+			break
+		}
 		v := r.recentEnds[(now.turn-age)%size]
 		if !v.observed || v.turn != now.turn-age || v.discoveries != now.discoveries || v.loot != now.loot {
 			break
@@ -248,8 +253,27 @@ func (r *routeState) observeEnd(n *FlatNav, w *game.World, m game.Mouse) bool {
 		if v.end != now.end {
 			continue
 		}
-		if age < 4 {
+		if age == 1 {
 			break
+		}
+		if age == 2 {
+			if now.turn < 3 {
+				break
+			}
+			first := r.recentEnds[(now.turn-3)%size]
+			prev := r.recentEnds[(now.turn-1)%size]
+			if !first.observed || first.turn != now.turn-3 || first.end != prev.end ||
+				first.discoveries != now.discoveries || first.loot != now.loot {
+				continue
+			}
+			// A waypoint beyond a moving ball can reopen every other turn.
+			// Allow transit through the pair, but take a different landing
+			// before trying that branch again.
+			if r.blocked == nil {
+				r.blocked = make(map[game.Point]int)
+			}
+			r.blocked[prev.end] = max(r.blocked[prev.end], now.turn+1)
+			return age
 		}
 		if r.loopSectors == nil {
 			r.loopSectors = make(map[game.Point]int)
@@ -257,9 +281,9 @@ func (r *routeState) observeEnd(n *FlatNav, w *game.World, m game.Mouse) bool {
 		for turn := v.turn; turn < now.turn; turn++ {
 			r.loopSectors[sector(r.recentEnds[turn%size].end)] = now.turn + 40
 		}
-		return true
+		return age
 	}
-	return false
+	return 0
 }
 
 func (d *dispatch) escapeWaypoint(j *job) (game.Point, bool) {
