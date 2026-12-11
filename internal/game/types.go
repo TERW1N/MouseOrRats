@@ -124,6 +124,22 @@ type VisibleTrap struct {
 	Active   bool   `json:"active"`
 }
 
+// Live arenas omit "active" on active rolling balls (only active:false is explicit).
+func (t *VisibleTrap) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Position Point  `json:"position"`
+		Facing   Dir    `json:"facing"`
+		Type     string `json:"type"`
+		Active   *bool  `json:"active"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	t.Position, t.Facing, t.Type = raw.Position, raw.Facing, raw.Type
+	t.Active = raw.Active == nil || *raw.Active
+	return nil
+}
+
 // LootStack keeps wire order [x,y,amount]. Older arenas omit the amount.
 type LootStack [3]int
 

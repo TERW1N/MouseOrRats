@@ -831,7 +831,7 @@ function draw() {
   }
   for (const b of a.traps || []) {
     let [dx, dy] = delta[b.facing] || [0, 0], p = b.position;
-    if (b.active && b.type === "ball")
+    if (b.active !== false && b.type === "ball")
       for (let step = 0; step < 6; step++) {
         let q = [p[0] + dx, p[1] + dy];
         if (m.grid.get(key(q))?.wall) {
@@ -847,7 +847,7 @@ function draw() {
     if (!onscreen(b.position))
       continue;
     const [x, y] = position(b.position);
-    ctx.fillStyle = b.active ? "#e38372" : "#879693";
+    ctx.fillStyle = b.active !== false ? "#e38372" : "#879693";
     ctx.beginPath();
     ctx.arc(x, y, Math.max(2, scale * .28), 0, Math.PI * 2);
     ctx.fill();
