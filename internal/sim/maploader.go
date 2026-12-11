@@ -1,13 +1,16 @@
 package sim
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strconv"
+	"time"
 
 	"datsescape/internal/api"
 	"datsescape/internal/game"
@@ -21,6 +24,7 @@ type observed struct {
 }
 
 // Overlay is immutable after loading and may be shared by tournament workers.
+// It is evidence for a hybrid simulation, not an exact server board or inventory.
 // Keep an ordered coordinate index so applying observations never depends on map order.
 type Overlay struct {
 	cells      map[point]observed
@@ -28,6 +32,7 @@ type Overlay struct {
 	traps      map[point]string
 	trapOrder  []point
 	ballFrames [][]game.VisibleTrap
+	cutoff     bool
 }
 
 func (o *Overlay) known(p point) bool {
@@ -55,8 +60,23 @@ func (o *Overlay) trap(p point, kind string) {
 
 var logTrap = regexp.MustCompile(`(teleported|fell into a hatch at)\s+\[\s*(-?\d+)[,\s]+(-?\d+)\s*\]`)
 
+// OverlayOptions selects a full, opaque round ID and optionally limits evidence
+// to the end of ThroughTurn (inclusive). Turn zero is valid. Without a cutoff,
+// ThroughTurn is ignored.
+type OverlayOptions struct {
+	RoundID     string
+	ThroughTurn int
+	UseCutoff   bool
+}
+
+func newOverlay(cutoff bool) *Overlay {
+	return &Overlay{cells: make(map[point]observed), traps: make(map[point]string), cutoff: cutoff}
+}
+
+// ReadOverlay loads the historical whole-recording hybrid. Use
+// ReadOverlayWithOptions with UseCutoff for a causal prefix instead.
 func ReadOverlay(in io.Reader) (*Overlay, error) {
-	o := &Overlay{cells: make(map[point]observed), traps: make(map[point]string)}
+	o := newOverlay(false)
 	round := ""
 	err := record.Read(in, func(e record.Entry) error {
 		if !e.OK() {
@@ -75,94 +95,9 @@ func ReadOverlay(in io.Reader) (*Overlay, error) {
 				return fmt.Errorf("hybrid map contains multiple rounds")
 			}
 			round = s.RoundID
-			for _, p := range s.Walls {
-				o.set(p, observed{})
-			}
-			fresh := make(map[point]bool, len(s.Cells))
-			floor := func(p point) observed {
-				if !fresh[p] {
-					fresh[p] = true
-					o.set(p, observed{open: true})
-				}
-				return o.cells[p]
-			}
-			for _, p := range s.Cells {
-				floor(p)
-			}
-			for _, p := range s.EvacuationCells {
-				floor(p)
-			}
-			for _, m := range s.Mice {
-				floor(m.Position)
-			}
-			for _, kind := range []struct {
-				k  string
-				ps []game.LootStack
-			}{{"coins", s.Coins}, {"cheese", s.Cheese}} {
-				for _, v := range kind.ps {
-					p := point{v[0], v[1]}
-					c := floor(p)
-					if kind.k == "coins" {
-						c.loose.Coins += v[2]
-					} else {
-						c.loose.Cheese += v[2]
-					}
-					o.set(p, c)
-				}
-			}
-			for slot, ps := range [][]point{s.Boots, s.Belts, s.Armors, s.Caps} {
-				for _, p := range ps {
-					c := floor(p)
-					slots := [4]*int{&c.loose.Boots, &c.loose.Belt, &c.loose.Armor, &c.loose.Cap}
-					*slots[slot]++
-					o.set(p, c)
-				}
-			}
-			for _, b := range s.Bags {
-				p := b.Position
-				c := floor(p)
-				c.bags = append(c.bags, b)
-				o.set(p, c)
-			}
-			for _, t := range s.TrapEvents {
-				o.trap(t.Position, t.Type)
-			}
-			var balls []game.VisibleTrap
-			for _, t := range s.Traps {
-				if t.Type == "ball" {
-					floor(t.Position)
-					balls = append(balls, t)
-				} else {
-					o.trap(t.Position, t.Type)
-				}
-			}
-			if len(balls) > 0 {
-				o.ballFrames = append(o.ballFrames, balls)
-			}
+			o.observeArena(s)
 		case "logs":
-			var logs []api.LogMessage
-			if err := json.Unmarshal(e.RawResp, &logs); err != nil {
-				return err
-			}
-			for _, l := range logs {
-				m := logTrap.FindStringSubmatch(l.Message)
-				if m == nil {
-					continue
-				}
-				x, err := strconv.Atoi(m[2])
-				if err != nil {
-					return err
-				}
-				y, err := strconv.Atoi(m[3])
-				if err != nil {
-					return err
-				}
-				kind := "hatch"
-				if m[1] == "teleported" {
-					kind = "teleport"
-				}
-				o.trap(point{x, y}, kind)
-			}
+			return o.observeLogs(e.RawResp)
 		}
 		return nil
 	})
@@ -172,9 +107,303 @@ func ReadOverlay(in io.Reader) (*Overlay, error) {
 	if round == "" {
 		return nil, fmt.Errorf("no successful arena frames")
 	}
+	o.sort()
+	return o, nil
+}
+
+var errOverlayPrefixEnd = errors.New("end of overlay prefix")
+
+// ReadOverlayWithOptions reads one contiguous capture. If RoundID is empty,
+// cutoff mode selects the first successful arena's round. Other rounds before
+// that capture are skipped; its first successful arena with a different ID
+// ends it. Passing zero options is equivalent to ReadOverlay.
+//
+// Cutoff mode stops at the first selected arena above ThroughTurn in file
+// order (or when the recorded exchange clock reaches the conservative end
+// bound for ThroughTurn). Later entries cannot re-open the prefix by reusing
+// an old turn number. Logs are accepted only after a matching arena and only
+// when receipt was provably before that turn's end. A log message's event
+// timestamp is on the server clock and cannot make a late poll causal.
+// Missing arena turns and unobserved cells are not inferred.
+func ReadOverlayWithOptions(in io.Reader, opts OverlayOptions) (*Overlay, error) {
+	if !opts.UseCutoff && opts.RoundID == "" {
+		return ReadOverlay(in)
+	}
+	if opts.UseCutoff && opts.ThroughTurn < 0 {
+		return nil, fmt.Errorf("overlay cutoff turn must be non-negative")
+	}
+
+	o := newOverlay(opts.UseCutoff)
+	round := opts.RoundID
+	haveArena, turn := false, 0
+	var deadline time.Time
+	err := readTimedOverlayEntries(in, func(e timedOverlayEntry) error {
+		if !e.OK() {
+			return nil
+		}
+		received, timed := e.receivedAt()
+		if opts.UseCutoff && haveArena && turn == opts.ThroughTurn && e.RoundID == round &&
+			(e.Kind == "arena" || e.Kind == "logs") && timed && !deadline.IsZero() && !received.Before(deadline) {
+			return errOverlayPrefixEnd
+		}
+		switch e.Kind {
+		case "arena":
+			if e.RoundID != "" && round != "" && e.RoundID != round {
+				if haveArena {
+					return errOverlayPrefixEnd
+				}
+				return nil
+			}
+			// Use the recorder envelope to avoid inspecting unrelated/new arena
+			// payloads. The legacy envelope-less case is attributed by the body.
+			if opts.UseCutoff && e.RoundID != "" && e.Turn != nil && *e.Turn > opts.ThroughTurn {
+				return errOverlayPrefixEnd
+			}
+			var frame struct {
+				RoundID    string  `json:"roundId"`
+				TurnNo     *int    `json:"turnNo"`
+				NextTurnIn float64 `json:"nextTurnIn"`
+			}
+			if err := json.Unmarshal(e.RawResp, &frame); err != nil {
+				return err
+			}
+			if frame.RoundID == "" {
+				return fmt.Errorf("arena without roundId")
+			}
+			if e.RoundID != "" && e.RoundID != frame.RoundID {
+				return fmt.Errorf("arena roundId mismatch: envelope %q, body %q", e.RoundID, frame.RoundID)
+			}
+			if round != "" && frame.RoundID != round {
+				if haveArena {
+					return errOverlayPrefixEnd
+				}
+				return nil
+			}
+			if frame.TurnNo == nil || *frame.TurnNo < 0 {
+				return fmt.Errorf("arena missing a valid turnNo")
+			}
+			n := *frame.TurnNo
+			if e.Turn != nil && *e.Turn != n {
+				return fmt.Errorf("arena turnNo mismatch: envelope %d, body %d", *e.Turn, n)
+			}
+			if opts.UseCutoff {
+				if n > opts.ThroughTurn {
+					return errOverlayPrefixEnd
+				}
+				if haveArena && n < turn {
+					return nil
+				}
+				end := overlayTurnEnd(e.TS, frame.NextTurnIn)
+				if haveArena && n == turn && !deadline.IsZero() {
+					// Repeated arena polls cannot extend the clock bound.
+					if n == opts.ThroughTurn && !timed {
+						return nil
+					}
+					if end.IsZero() || deadline.Before(end) {
+						end = deadline
+					}
+				}
+				// The payload labels its own turn, but don't take a frame
+				// whose measured receipt was outside the conservative bound.
+				if timed && !end.IsZero() && !received.Before(end) {
+					return nil
+				}
+				deadline = end
+			}
+
+			var s game.Snapshot
+			if err := json.Unmarshal(e.RawResp, &s); err != nil {
+				return err
+			}
+			round, haveArena, turn = s.RoundID, true, n
+			o.observeArena(s)
+		case "logs":
+			if !haveArena || e.RoundID != round {
+				return nil
+			}
+			if opts.UseCutoff {
+				if e.Turn == nil || *e.Turn != turn || !timed || deadline.IsZero() || !received.Before(deadline) {
+					return nil
+				}
+			}
+			return o.observeLogs(e.RawResp)
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errOverlayPrefixEnd) {
+		return nil, err
+	}
+	if !haveArena {
+		what := "no successful arena frames"
+		if opts.RoundID != "" {
+			what += fmt.Sprintf(" for round %q", opts.RoundID)
+		}
+		if opts.UseCutoff {
+			what += fmt.Sprintf(" through turn %d", opts.ThroughTurn)
+		}
+		return nil, errors.New(what)
+	}
+	o.sort()
+	return o, nil
+}
+
+func overlayDuration(value float64, unit time.Duration) (time.Duration, bool) {
+	ns := value * float64(unit)
+	if !(ns >= 0 && ns < 1<<63) {
+		return 0, false
+	}
+	return time.Duration(ns), true
+}
+
+// TS is the request start. The countdown is sampled by the server after
+// that instant, so using TS (rather than response time) is conservative
+// without needing to align the server and recording clocks.
+func overlayTurnEnd(at time.Time, next float64) time.Time {
+	d, ok := overlayDuration(next, time.Second)
+	if !ok || d == 0 || at.IsZero() {
+		return time.Time{}
+	}
+	return at.Add(d)
+}
+
+// The legacy record reader collapses absent metadata to zero. Cutoff must
+// distinguish unknown latency from explicit zero (e.g. a simulator record).
+type timedOverlayEntry struct {
+	record.Entry
+	Turn    *int     `json:"turnNo"`
+	Latency *float64 `json:"latencyMs"`
+}
+
+func (e timedOverlayEntry) receivedAt() (time.Time, bool) {
+	if e.Latency == nil || e.TS.IsZero() {
+		return time.Time{}, false
+	}
+	d, ok := overlayDuration(*e.Latency, time.Millisecond)
+	if !ok {
+		return time.Time{}, false
+	}
+	return e.TS.Add(d), true
+}
+
+func readTimedOverlayEntries(in io.Reader, visit func(timedOverlayEntry) error) error {
+	br := bufio.NewReader(in)
+	for line := 1; ; line++ {
+		b, err := br.ReadBytes('\n')
+		if len(b) > 0 {
+			var e timedOverlayEntry
+			if parse := json.Unmarshal(b, &e); parse != nil {
+				return fmt.Errorf("JSONL line %d: %w", line, parse)
+			}
+			if visitErr := visit(e); visitErr != nil {
+				return fmt.Errorf("JSONL line %d: %w", line, visitErr)
+			}
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (o *Overlay) sort() {
 	slices.SortFunc(o.order, comparePoint)
 	slices.SortFunc(o.trapOrder, comparePoint)
-	return o, nil
+}
+
+func (o *Overlay) observeArena(s game.Snapshot) {
+	for _, p := range s.Walls {
+		o.set(p, observed{})
+	}
+	fresh := make(map[point]bool, len(s.Cells))
+	floor := func(p point) observed {
+		if !fresh[p] {
+			fresh[p] = true
+			o.set(p, observed{open: true})
+		}
+		return o.cells[p]
+	}
+	for _, p := range s.Cells {
+		floor(p)
+	}
+	for _, p := range s.EvacuationCells {
+		floor(p)
+	}
+	for _, m := range s.Mice {
+		floor(m.Position)
+	}
+	for _, kind := range []struct {
+		k  string
+		ps []game.LootStack
+	}{{"coins", s.Coins}, {"cheese", s.Cheese}} {
+		for _, v := range kind.ps {
+			p := point{v[0], v[1]}
+			c := floor(p)
+			if kind.k == "coins" {
+				c.loose.Coins += v[2]
+			} else {
+				c.loose.Cheese += v[2]
+			}
+			o.set(p, c)
+		}
+	}
+	for slot, ps := range [][]point{s.Boots, s.Belts, s.Armors, s.Caps} {
+		for _, p := range ps {
+			c := floor(p)
+			slots := [4]*int{&c.loose.Boots, &c.loose.Belt, &c.loose.Armor, &c.loose.Cap}
+			*slots[slot]++
+			o.set(p, c)
+		}
+	}
+	for _, b := range s.Bags {
+		p := b.Position
+		c := floor(p)
+		c.bags = append(c.bags, b)
+		o.set(p, c)
+	}
+	for _, t := range s.TrapEvents {
+		o.trap(t.Position, t.Type)
+	}
+	var balls []game.VisibleTrap
+	for _, t := range s.Traps {
+		if t.Type == "ball" {
+			floor(t.Position)
+			balls = append(balls, t)
+		} else {
+			o.trap(t.Position, t.Type)
+		}
+	}
+	if len(balls) > 0 {
+		o.ballFrames = append(o.ballFrames, balls)
+	}
+}
+
+func (o *Overlay) observeLogs(raw json.RawMessage) error {
+	var logs []api.LogMessage
+	if err := json.Unmarshal(raw, &logs); err != nil {
+		return err
+	}
+	for _, l := range logs {
+		m := logTrap.FindStringSubmatch(l.Message)
+		if m == nil {
+			continue
+		}
+		x, err := strconv.Atoi(m[2])
+		if err != nil {
+			return err
+		}
+		y, err := strconv.Atoi(m[3])
+		if err != nil {
+			return err
+		}
+		kind := "hatch"
+		if m[1] == "teleported" {
+			kind = "teleport"
+		}
+		o.trap(point{x, y}, kind)
+	}
+	return nil
 }
 
 func comparePoint(a, b point) int {
@@ -223,7 +452,15 @@ func (o *Overlay) applyItems(a *arena, r *rand.Rand) {
 		}
 		for _, b := range c.bags {
 			bagItem := bag{owner: -1, Inventory: game.Inventory{Pocket: game.Pocket{Coins: b.Coins, Cheese: b.Cheese}, Equipment: game.Equipment{Boots: b.Boots, Belt: b.Belt, Armor: b.Armor}}}
-			if bagItem.Inventory == (game.Inventory{}) {
+			if o.cutoff {
+				bagItem.Cap = b.Cap
+				if bagItem.Inventory == (game.Inventory{}) {
+					// All-zero is the wire representation of a hidden bag.
+					// Preserve the sighting in Overlay, but the simulator has
+					// no unknown-inventory state: do not seed a concrete bag.
+					continue
+				}
+			} else if bagItem.Inventory == (game.Inventory{}) {
 				bagItem = gearBag(r)
 			}
 			a.bags[p] = append(a.bags[p], bagItem)
