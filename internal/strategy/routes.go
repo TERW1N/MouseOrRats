@@ -55,9 +55,21 @@ type stalePocket struct {
 	until int
 }
 
+const maxEscapeTurns = 16
+
+type routeVisit struct {
+	end                     game.Point
+	turn, discoveries, loot int
+	observed                bool
+}
+
 type routeState struct {
 	sectorVisits                      map[game.Point]int
-	triedLanding                      game.Point
+	recentEnds                        [24]routeVisit
+	discoveries, lootChanges          int
+	inventory                         game.Inventory
+	loopSectors                       map[game.Point]int
+	escapeSteps, escapeMeasuredTurn   int
 	blocked                           map[game.Point]int
 	pockets                           [4]stalePocket
 	nextPocket                        int
@@ -108,6 +120,8 @@ func (p *Planner) syncRoutes(w *game.World) {
 				h = hashWord(h, uint64(c))
 			}
 			r = &routeState{sectorVisits: make(map[game.Point]int), progressTurn: w.TurnNo, progressBest: dist, checkpoint: dist, best: dist, lastTurn: w.TurnNo, rotation: int(h % 4)}
+			r.recentEnds[w.TurnNo%len(r.recentEnds)] = routeVisit{end: m.Position, turn: w.TurnNo, observed: true}
+			r.inventory = game.Inventory{Pocket: m.Pocket, Equipment: m.Equipment}
 			p.routes[m.ID] = r
 		}
 		if !scout(m) || len(w.Confirmed) > 0 {
@@ -118,6 +132,8 @@ func (p *Planner) syncRoutes(w *game.World) {
 		}
 		if r.lastTurn+1 != w.TurnNo {
 			r.StallStreak, r.CollisionStreak = 0, 0
+			r.recentEnds = [24]routeVisit{}
+			r.escapeUntil, r.hasEscapeGoal = 0, false
 			r.best, r.checkpoint = dist, dist
 		}
 		r.lastTurn = w.TurnNo
@@ -131,30 +147,45 @@ func (p *Planner) syncRoutes(w *game.World) {
 			r.progressBest, r.progressTurn = dist, w.TurnNo
 		}
 		collision := false
-		for _, move := range w.Moves {
-			if move.MouseID == m.ID {
-				collision = move.Reason == "collision"
+		sent := w.LastAccepted
+		if sent.RoundID == w.RoundID && sent.TurnNo == w.TurnNo-1 {
+			for _, move := range w.Moves {
+				if move.MouseID != m.ID || move.Reason != "collision" {
+					continue
+				}
+				for _, action := range sent.Mice {
+					if action.ID == m.ID && len(action.Path) > 0 {
+						if r.blocked == nil {
+							r.blocked = make(map[game.Point]int)
+						}
+						r.blocked[action.Path[len(action.Path)-1]] = w.TurnNo + 8
+						collision = true
+						break
+					}
+				}
 				break
 			}
 		}
 		if collision {
-			if r.blocked == nil {
-				r.blocked = make(map[game.Point]int)
-			}
-			r.blocked[r.triedLanding] = w.TurnNo + 8
 			r.CollisionStreak++
 		} else {
 			r.CollisionStreak = 0
 		}
+		loop := r.observeEnd(&p.nav, w, m)
 		r.StallStreak++
 		r.best = min(r.best, dist)
 		if r.checkpoint-r.best >= 4 {
 			r.checkpoint, r.StallStreak = r.best, 0
 		}
-		if w.TurnNo >= r.escapeUntil && (r.StallStreak >= 10 || r.CollisionStreak >= 2) {
-			r.pocket, r.escapeUntil = m.Position, w.TurnNo+4
-			r.pockets[r.nextPocket] = stalePocket{m.Position, w.TurnNo + 50}
-			r.nextPocket = (r.nextPocket + 1) % len(r.pockets)
+		if r.escapeUntil != 0 && w.TurnNo >= r.escapeUntil {
+			r.endEscape()
+			r.best, r.checkpoint = dist, dist
+		} else if r.escapeUntil == 0 && (r.StallStreak >= 10 || r.CollisionStreak >= 2 || loop) {
+			r.pocket, r.escapeUntil = m.Position, w.TurnNo+maxEscapeTurns
+			if !loop {
+				r.pockets[r.nextPocket] = stalePocket{m.Position, w.TurnNo + 50}
+				r.nextPocket = (r.nextPocket + 1) % len(r.pockets)
+			}
 			r.hasEscapeGoal = false
 			r.oldAnchor, r.avoidOld, r.avoidUntil = r.branchAnchor, r.anchored, w.TurnNo+12
 			r.anchored = false
@@ -168,21 +199,95 @@ func (p *Planner) syncRoutes(w *game.World) {
 // wall. Commit to the first command of a reachable local route leading out.
 func sector(p game.Point) game.Point { return game.Point{p[0] / 5, p[1] / 5} }
 
+func (r *routeState) endEscape() {
+	r.hasEscapeGoal, r.escapeUntil = false, 0
+	r.skipLootUntil = 0
+	r.StallStreak, r.CollisionStreak = 0, 0
+}
+
+// Only discoveries local to this mouse interrupt its cycle history. A scout
+// on the far side of the map can neither hide a loop nor lift its penalty.
+func (r *routeState) observeEnd(n *FlatNav, w *game.World, m game.Mouse) bool {
+	for q, until := range r.loopSectors {
+		if until <= w.TurnNo {
+			delete(r.loopSectors, q)
+		}
+	}
+	for _, q := range w.DirtyCells {
+		i := n.index(q)
+		if n.world == w && i >= 0 && n.cellKind[i] == game.Unknown && w.Grid[q].Kind != game.Unknown {
+			delete(r.loopSectors, sector(q))
+			if m.Position.Dist(q) <= localRadius {
+				r.discoveries++
+			}
+		}
+	}
+	for _, q := range w.NewLoot {
+		delete(r.loopSectors, sector(q))
+		if m.Position.Dist(q) <= localRadius {
+			r.lootChanges++
+		}
+	}
+	if m.Pocket.Coins > r.inventory.Coins || m.Pocket.Cheese > r.inventory.Cheese || m.Equipment.Cap > r.inventory.Cap ||
+		m.Equipment.Boots > r.inventory.Boots || m.Equipment.Armor > r.inventory.Armor || m.Equipment.Belt > r.inventory.Belt {
+		r.lootChanges++
+		delete(r.loopSectors, sector(m.Position))
+	}
+	r.inventory = game.Inventory{Pocket: m.Pocket, Equipment: m.Equipment}
+	now := routeVisit{end: m.Position, turn: w.TurnNo, discoveries: r.discoveries, loot: r.lootChanges, observed: true}
+	size := len(r.recentEnds)
+	r.recentEnds[now.turn%size] = now
+	if r.escapeUntil != 0 {
+		return false
+	}
+	for age := 1; age <= 20 && age <= now.turn; age++ {
+		v := r.recentEnds[(now.turn-age)%size]
+		if !v.observed || v.turn != now.turn-age || v.discoveries != now.discoveries || v.loot != now.loot {
+			break
+		}
+		if v.end != now.end {
+			continue
+		}
+		if age < 4 {
+			break
+		}
+		if r.loopSectors == nil {
+			r.loopSectors = make(map[game.Point]int)
+		}
+		for turn := v.turn; turn < now.turn; turn++ {
+			r.loopSectors[sector(r.recentEnds[turn%size].end)] = now.turn + 40
+		}
+		return true
+	}
+	return false
+}
+
 func (d *dispatch) escapeWaypoint(j *job) (game.Point, bool) {
 	s, r, m := d.bypass, j.route, j.mouse
 	s.build(d.nav, m, localRadius, true, m.Equipment.Cap == 0, d.trailPenalty(m))
-	if r.hasEscapeGoal && s.steps(r.escapeGoal) > 0 && d.free(m, r.escapeGoal) {
-		path := s.path(r.escapeGoal, m.Speed)
-		return path[len(path)-1], true
+	if r.hasEscapeGoal {
+		id := d.nav.index(r.escapeGoal)
+		steps := s.steps(r.escapeGoal)
+		if id >= 0 && d.nav.cost[id] != 0 && d.nav.cost[id] != pinchUnknownCost {
+			if steps <= 0 || !d.free(m, r.escapeGoal) ||
+				r.escapeMeasuredTurn != d.w.TurnNo && steps >= r.escapeSteps {
+				r.endEscape()
+				return game.Point{}, false
+			}
+			r.escapeSteps, r.escapeMeasuredTurn = steps, d.w.TurnNo
+			path := s.path(r.escapeGoal, m.Speed)
+			return path[len(path)-1], true
+		}
+		// A newly discovered wall or pocket invalidates the branch this turn.
+		r.hasEscapeGoal = false
 	}
-	r.hasEscapeGoal = false
 	best := int64(math.MaxInt64)
 	var target game.Point
 	for _, slot := range s.order[1:s.count] {
 		q := s.point(int(slot))
 		steps := int(s.localDist[slot])
 		id := d.nav.index(q)
-		if steps < m.Speed || !d.free(m, q) || d.nav.cost[id] == pinchUnknownCost {
+		if steps < m.Speed || !d.free(m, q) || d.nav.cost[id] == 0 || d.nav.cost[id] == pinchUnknownCost {
 			continue
 		}
 		fog := d.nav.cellKind[id] == game.Unknown
@@ -200,6 +305,17 @@ func (d *dispatch) escapeWaypoint(j *job) (game.Point, bool) {
 				score += int64(36 * max(0, 14-b.p.Dist(q)))
 			}
 		}
+		if len(r.loopSectors) > 0 {
+			// Prefer the nearest unexplored branch off the circuit. A horizon
+			// waypoint remains available when no frontier is visible yet.
+			score = int64(steps*floorCost + min(50, count)*100)
+			if !fog && !d.nav.frontier(id) {
+				score += 10000
+			}
+			if r.loopSectors[sector(q)] > d.w.TurnNo {
+				score += 20000
+			}
+		}
 		if fog {
 			score -= 50
 		}
@@ -208,9 +324,11 @@ func (d *dispatch) escapeWaypoint(j *job) (game.Point, bool) {
 		}
 	}
 	if best == math.MaxInt64 {
+		r.endEscape()
 		return game.Point{}, false
 	}
 	r.escapeGoal, r.hasEscapeGoal = target, true
+	r.escapeSteps, r.escapeMeasuredTurn = s.steps(target), d.w.TurnNo
 	path := s.path(target, m.Speed)
 	return path[len(path)-1], true
 }

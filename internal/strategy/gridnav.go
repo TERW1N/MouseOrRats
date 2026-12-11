@@ -38,6 +38,7 @@ type FlatNav struct {
 	goals                 []game.Point
 	mouseCells            []int
 	activeTraps           map[game.Point]bool
+	fogRefresh            []int
 	key, cachedKey        waveKey
 	cached                bool
 }
@@ -89,18 +90,14 @@ func (n *FlatNav) loadCell(w *game.World, p game.Point) {
 	case game.Wall:
 		cost = 0
 	case game.Unknown:
-		d := p.Sub(n.center)
+		center, radius := n.center, n.radius
+		if w.MapSize() != [2]int{} {
+			center, radius = n.pinchCenter, n.pinchRadius+1
+		}
+		d := p.Sub(center)
 		cost = 0
-		if w.MapSize() != [2]int{} || float64(d[0]*d[0]+d[1]*d[1]) <= n.radius*n.radius {
+		if float64(d[0]*d[0]+d[1]*d[1]) <= radius*radius {
 			cost = fogCost
-			d := p.Sub(n.pinchCenter)
-			r := n.pinchRadius - 25
-			if r > 0 && max(d[0], -d[0], d[1], -d[1]) > game.ExitSize/2+1 &&
-				float64(d[0]*d[0]+d[1]*d[1]) < r*r &&
-				(w.Grid[p.Add(game.Point{-1, 0})].Kind == game.Wall && w.Grid[p.Add(game.Point{1, 0})].Kind == game.Wall ||
-					w.Grid[p.Add(game.Point{0, -1})].Kind == game.Wall && w.Grid[p.Add(game.Point{0, 1})].Kind == game.Wall) {
-				cost = pinchUnknownCost
-			}
 		}
 	}
 	if cost != 0 && n.activeTraps[p] {
@@ -124,7 +121,9 @@ func (n *FlatNav) syncActiveTraps(w *game.World, full bool) uint64 {
 			if !n.activeTraps[p] {
 				n.activeTraps[p] = true
 				if !full {
-					n.loadCell(w, p)
+					if i := n.index(p); i >= 0 && n.cost[i] != 0 {
+						n.cost[i] += trapPenalty
+					}
 					n.cached = false
 				}
 			}
@@ -134,7 +133,9 @@ func (n *FlatNav) syncActiveTraps(w *game.World, full bool) uint64 {
 		tr, ok := w.TrapsKnown[p]
 		if !ok || w.TurnNo < tr.ActiveAgainTurn || tr.Type != "hatch" && tr.Type != "teleport" {
 			delete(n.activeTraps, p)
-			n.loadCell(w, p)
+			if i := n.index(p); !full && i >= 0 && n.entryCost(i) >= trapPenalty {
+				n.cost[i] -= trapPenalty
+			}
 			n.cached = false
 		}
 	}
@@ -239,52 +240,166 @@ func (n *FlatNav) sync(w *game.World, cfg game.Config) {
 				n.cost[i+j] = fogCost
 			}
 		}
+		c, r := center, radius
 		if size != [2]int{} {
-			for y := 0; y < height; y++ {
-				fillRow(0, y, width)
-			}
-		} else {
-			for y := center[1] - extent; y <= center[1]+extent; y++ {
-				dy := float64(y - center[1])
-				squared := radius*radius - dy*dy
-				if squared >= 0 {
-					dx := int(math.Sqrt(squared))
-					fillRow(center[0]-dx, y, 2*dx+1)
-				}
+			c, r = pinchCenter, pinchRadius+1
+		}
+		extent := int(math.Ceil(r))
+		for y := max(origin[1], c[1]-extent); y <= min(origin[1]+height-1, c[1]+extent); y++ {
+			dy := float64(y - c[1])
+			if squared := r*r - dy*dy; squared >= 0 {
+				dx := int(math.Sqrt(squared))
+				left, right := max(origin[0], c[0]-dx), min(origin[0]+width-1, c[0]+dx)
+				fillRow(left, y, right-left+1)
 			}
 		}
-		for p, cell := range w.Grid {
+		for p := range w.Grid {
 			n.loadCell(w, p)
-			if cell.Kind == game.Wall {
-				n.refreshPinches(w, p)
-			}
 		}
 		for p := range n.activeTraps {
 			n.loadCell(w, p)
 		}
+		for p, cell := range w.Grid {
+			if cell.Kind == game.Wall {
+				i := n.index(p)
+				if i < 0 {
+					continue
+				}
+				for _, off := range [...]int{-n.stride, 1, n.stride, -1} {
+					n.refreshFog(i + off)
+				}
+			}
+		}
 	} else {
+		// Remember every member of an old pocket before an opening can join
+		// it to a large fog region (the new flood stops at its seventh cell).
+		n.fogRefresh = n.fogRefresh[:0]
 		for _, p := range w.DirtyCells {
 			i := n.index(p)
-			if i < 0 {
+			if i < 0 || n.cellKind[i] == w.Grid[p].Kind {
 				continue
 			}
-			wasWall := n.cellKind[i] == game.Wall
-			n.loadCell(w, p)
-			if wasWall != (n.cellKind[i] == game.Wall) {
-				n.refreshPinches(w, p)
+			// Diagonals can change whether an open W ? W shadow belongs to
+			// a longer parallel passage. The zero-cost halo is within these bounds.
+			for _, off := range [...]int{0, -n.stride, 1, n.stride, -1, -n.stride - 1, -n.stride + 1, n.stride - 1, n.stride + 1} {
+				j := i + off
+				n.fogRefresh = append(n.fogRefresh, j)
+				if n.cellKind[j] == game.Unknown && n.cost[j]%trapPenalty == pinchUnknownCost {
+					var old [6]int
+					if count := n.fogComponent(j, &old); count > 0 {
+						n.fogRefresh = append(n.fogRefresh, old[:count]...)
+					}
+				}
 			}
+		}
+		for _, p := range w.DirtyCells {
+			i := n.index(p)
+			if i >= 0 && n.cellKind[i] != w.Grid[p].Kind {
+				n.loadCell(w, p)
+			}
+		}
+		for _, i := range n.fogRefresh {
+			n.refreshFog(i)
 		}
 	}
 	n.version = w.GridVersion
 	w.DirtyCells = w.DirtyCells[:0]
 }
 
-func (n *FlatNav) refreshPinches(w *game.World, wall game.Point) {
-	for _, dir := range game.Directions {
-		p := wall.Add(dir.Delta())
-		if w.Grid[p].Kind == game.Unknown {
-			n.loadCell(w, p)
+func (n *FlatNav) pinchInterior(i int) bool {
+	d := n.point(i).Sub(n.pinchCenter)
+	r := n.pinchRadius - 25
+	return r > 0 && float64(d[0]*d[0]+d[1]*d[1]) < r*r &&
+		max(d[0], -d[0], d[1], -d[1]) > game.ExitSize/2+1
+}
+
+// Returns zero immediately on discovery of a seventh cell or open map edge.
+func (n *FlatNav) fogComponent(start int, cells *[6]int) int {
+	cells[0] = start
+	count := 1
+	for k := 0; k < count; k++ {
+		for _, off := range [...]int{-n.stride, 1, n.stride, -1} {
+			j := cells[k] + off
+			if n.cellKind[j] != game.Unknown {
+				continue
+			}
+			if n.cost[j] == 0 {
+				return 0
+			}
+			seen := false
+			for _, id := range cells[:count] {
+				if id == j {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				if count == len(cells) {
+					return 0
+				}
+				cells[count] = j
+				count++
+			}
 		}
+	}
+	return count
+}
+
+// All floor contacts must share a face normal and form one contiguous run.
+func (n *FlatNav) closedPocket(cells []int) bool {
+	normal, line, lo, hi, count := 0, 0, 0, 0, 0
+	for _, i := range cells {
+		if !n.pinchInterior(i) {
+			return false
+		}
+		for _, off := range [...]int{-n.stride, 1, n.stride, -1} {
+			j := i + off
+			switch n.cellKind[j] {
+			case game.Wall, game.Unknown:
+				continue
+			case game.Floor:
+			default:
+				return false
+			}
+			axis, along := j/n.stride, j%n.stride
+			if off == 1 || off == -1 {
+				axis, along = along, axis
+			}
+			if count == 0 {
+				normal, line, lo, hi = off, axis, along, along
+			}
+			if normal != off || line != axis {
+				return false
+			}
+			lo, hi, count = min(lo, along), max(hi, along), count+1
+		}
+	}
+	return count == 0 || hi-lo+1 == count
+}
+
+func (n *FlatNav) refreshFog(i int) {
+	if n.cellKind[i] != game.Unknown || n.cost[i] == 0 || !n.pinchInterior(i) {
+		return
+	}
+	var cells [6]int
+	count := n.fogComponent(i, &cells)
+	cost := int32(fogCost)
+	if count == 0 {
+		// Keep the existing isolated W ? W shadow at an open frontier.
+		// A run of parallel walls can instead be an actual long passage.
+		for _, axes := range [...][2]int{{1, n.stride}, {n.stride, 1}} {
+			side, along := axes[0], axes[1]
+			flanked := func(j int) bool { return n.cellKind[j-side] == game.Wall && n.cellKind[j+side] == game.Wall }
+			if flanked(i) && !flanked(i-along) && !flanked(i+along) {
+				cost = pinchUnknownCost
+			}
+		}
+		count = 1
+	} else if n.closedPocket(cells[:count]) {
+		cost = pinchUnknownCost
+	}
+	for _, j := range cells[:count] {
+		n.cost[j] = cost + n.cost[j]/trapPenalty*trapPenalty
 	}
 }
 

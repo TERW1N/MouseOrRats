@@ -16,14 +16,15 @@ import (
 )
 
 type Debug struct {
-	Goals      map[string]game.Goal `json:"goals,omitempty"`
-	Estimate   game.Estimate        `json:"estimate"`
-	Candidates []game.Point         `json:"candidates,omitempty"`
-	Confirmed  []game.Point         `json:"confirmed,omitempty"`
-	Spawns     []game.Point         `json:"spawns,omitempty"`
-	Expedition game.Expedition      `json:"expedition"`
-	Warnings   []string             `json:"warnings,omitempty"`
-	Error      string               `json:"error,omitempty"`
+	ExitRoundID string               `json:"exitRoundId,omitempty"` // Round-validated cache seed attached to an arena.
+	Goals       map[string]game.Goal `json:"goals,omitempty"`
+	Estimate    game.Estimate        `json:"estimate"`
+	Candidates  []game.Point         `json:"candidates,omitempty"`
+	Confirmed   []game.Point         `json:"confirmed,omitempty"`
+	Spawns      []game.Point         `json:"spawns,omitempty"`
+	Expedition  game.Expedition      `json:"expedition"`
+	Warnings    []string             `json:"warnings,omitempty"`
+	Error       string               `json:"error,omitempty"`
 }
 type Entry struct {
 	TS          time.Time       `json:"ts"`

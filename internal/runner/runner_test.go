@@ -33,7 +33,7 @@ type fixtureAPI struct {
 
 func raw(status int, body any) api.RawHTTP {
 	b, _ := json.Marshal(body)
-	return api.RawHTTP{TS: time.Now().Add(-200 * time.Millisecond), Latency: time.Millisecond, Status: status, RawResp: b}
+	return api.RawHTTP{TS: time.Now().Add(-time.Millisecond), Latency: time.Millisecond, Status: status, RawResp: b}
 }
 func (f *fixtureAPI) GetRounds(context.Context) (api.RoundsResp, api.RawHTTP, error) {
 	f.sequence = append(f.sequence, "rounds")
@@ -71,7 +71,7 @@ func (f *fixtureAPI) PostMove(_ context.Context, cmd api.MoveReq) (api.MoveResp,
 }
 func (f *fixtureAPI) GetLogs(context.Context) ([]api.LogMessage, api.RawHTTP, error) {
 	f.sequence = append(f.sequence, "logs")
-	msg := []api.LogMessage{{Message: "mouse mouse-a evacuated"}}
+	msg := []api.LogMessage{{Message: "mouse mouse-a evacuated at [2 2]"}}
 	return msg, raw(200, msg), nil
 }
 
@@ -94,7 +94,7 @@ func TestRunnerStaleRefreshLogsRotationAndReplay(t *testing.T) {
 	defer cancel()
 	a := game.Mouse{ID: "mouse-a", Position: game.Point{2, 1}, Speed: 5, HP: 100, Pocket: game.Pocket{Coins: 2}}
 	b := game.Mouse{ID: "mouse-b", Position: game.Point{1, 2}, Speed: 5, HP: 100, Pocket: game.Pocket{Coins: 1}}
-	s := game.Snapshot{RoundID: "first", Size: &[2]int{5, 5}, TurnNo: 0, NextTurnIn: .01, Mice: []game.Mouse{a, b}, Cells: []game.Point{{2, 1}, {1, 2}, {2, 2}}}
+	s := game.Snapshot{RoundID: "first", Size: &[2]int{5, 5}, TurnNo: 0, NextTurnIn: .23, Mice: []game.Mouse{a, b}, Cells: []game.Point{{2, 1}, {1, 2}, {2, 2}}}
 	n := s
 	n.TurnNo++
 	exit := game.Point{2, 2}
@@ -158,18 +158,18 @@ func TestRunnerStaleRefreshLogsRotationAndReplay(t *testing.T) {
 			if confirmed != 1 || rounds != 1 || strings.Count(replay.String(), "reasonErrors=") != 3 {
 				t.Fatal(confirmed, rounds, replay.String())
 			}
-		} else if confirmed != 1 || strings.Count(replay.String(), "reasonErrors=") != 1 || !strings.Contains(replay.String(), "exit=confirmed[2 2]") {
-			t.Fatal("second round lost its anchor", replay.String())
+		} else if confirmed != 0 || strings.Count(replay.String(), "reasonErrors=") != 1 || strings.Contains(replay.String(), "exit=confirmed") {
+			t.Fatal("second round inherited its predecessor’s exit", replay.String())
 		}
 	}
 	known, err := readKnownExit(filepath.Join(dir, "known_exit.json"))
 	if err != nil || !slices.Equal(known.ConfirmedCells, []game.Point{exit}) {
 		t.Fatal(known, err)
 	}
-	// A fresh runner gets only the saved coordinates, even with a new round id.
+	// A fresh runner may restore the same round and dimensions.
 	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
-	next.RoundID = "cold"
+	next.RoundID = "first"
 	r.API = &fixtureAPI{t: t, cancel: stop, stopAfter: 1, arenas: []game.Snapshot{next}}
 	r.Recorder = record.New(dir)
 	output.Reset()
@@ -226,12 +226,14 @@ func TestKnownExitRequiresMatchingNativeSize(t *testing.T) {
 		size           *[2]int
 		trusted        bool
 	}{
-		{"same size", `{"baseURL":"https://test.invalid/","mapSize":[601,601],"confirmedCells":[[99,100],[101,100]]}`, &[2]int{601, 601}, true},
-		{"other size", `{"baseURL":"https://test.invalid","mapSize":[911,911],"confirmedCells":[[99,100],[101,100]]}`, &[2]int{601, 601}, false},
-		{"other server", `{"baseURL":"https://prod.invalid","mapSize":[601,601],"confirmedCells":[[99,100],[101,100]]}`, &[2]int{601, 601}, false},
+		{"same round and size", `{"roundId":"round","baseURL":"https://test.invalid/","mapSize":[601,601],"confirmedCells":[[99,100],[101,100]]}`, &[2]int{601, 601}, true},
+		{"other round", `{"roundId":"prev","baseURL":"https://test.invalid","mapSize":[601,601],"confirmedCells":[[99,100],[101,100]]}`, &[2]int{601, 601}, false},
+		{"missing round", `{"baseURL":"https://test.invalid","mapSize":[601,601],"confirmedCells":[[99,100],[101,100]]}`, &[2]int{601, 601}, false},
+		{"other size", `{"roundId":"round","baseURL":"https://test.invalid","mapSize":[911,911],"confirmedCells":[[99,100],[101,100]]}`, &[2]int{601, 601}, false},
+		{"other server", `{"roundId":"round","baseURL":"https://prod.invalid","mapSize":[601,601],"confirmedCells":[[99,100],[101,100]]}`, &[2]int{601, 601}, false},
 		{"legacy array", `[[99,100],[101,100]]`, &[2]int{601, 601}, false},
 		{"legacy scale", `{"baseURL":"https://test.invalid","mapScaleHint":442,"confirmedCells":[[99,100],[101,100]]}`, &[2]int{601, 601}, false},
-		{"unknown current size", `{"baseURL":"https://test.invalid","mapSize":[601,601],"confirmedCells":[[99,100],[101,100]]}`, nil, false},
+		{"unknown current size", `{"roundId":"round","baseURL":"https://test.invalid","mapSize":[601,601],"confirmedCells":[[99,100],[101,100]]}`, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "known_exit.json")
@@ -279,7 +281,7 @@ func TestLiveSummaryFailureDoesNotStopRunner(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	f := &fixtureAPI{t: t, cancel: cancel, stopAfter: 3, arenas: []game.Snapshot{
-		{RoundID: "first", TurnNo: 5, NextTurnIn: .01}, {RoundID: "first", TurnNo: 6, NextTurnIn: .01}, {RoundID: "next", TurnNo: 1, NextTurnIn: .01},
+		{RoundID: "first", TurnNo: 5, NextTurnIn: .23}, {RoundID: "first", TurnNo: 6, NextTurnIn: .23}, {RoundID: "next", TurnNo: 1, NextTurnIn: .23},
 	}}
 	var warnings bytes.Buffer
 	r := Runner{API: f, Config: &game.ConfigFile{Path: "../../configs/bot.json"}, Planner: new(strategy.Planner), Recorder: record.New(dir), Out: io.Discard, Log: log.New(&warnings, "", 0)}

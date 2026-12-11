@@ -50,9 +50,16 @@ func TestKnownPrefixAndFrontierProbe(t *testing.T) {
 		{"blind spawn scout", 0, 0, 100, 0, game.Left, 1, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := ground(tc.knownEnd+1, 1, m("m", tc.start, 0, tc.coins))
-			w.Size = &[2]int{41, 1}
-			w.Estimate.Center = p{30, 0}
+			w := ground(0, 0, m("m", tc.start, 20, tc.coins))
+			w.Size = &[2]int{41, 41}
+			w.Estimate.Center = p{30, 20}
+			for x := 0; x < 41; x++ {
+				w.Grid[p{x, 19}] = game.Cell{Kind: game.Wall}
+				w.Grid[p{x, 21}] = game.Cell{Kind: game.Wall}
+				if x <= tc.knownEnd {
+					w.Grid[p{x, 20}] = game.Cell{Kind: game.Floor}
+				}
+			}
 			w.Mice[0].HP, w.Mice[0].Facing = tc.hp, tc.facing
 			if tc.name == "blind spawn scout" {
 				w.Grid[w.Mice[0].Position] = game.Cell{Kind: game.Spawn, SpawnGroup: 1}
@@ -73,7 +80,7 @@ func TestKnownPrefixAndFrontierProbe(t *testing.T) {
 				}
 				end = q
 			}
-			if fog > 1 || end != (p{tc.want, 0}) || a.Facing != tc.turn {
+			if fog > 1 || end != (p{tc.want, 20}) || a.Facing != tc.turn {
 				t.Fatal(a)
 			}
 		})
@@ -270,13 +277,13 @@ func (c *cancelOnCheck) Err() error {
 }
 func TestWholeSquadFallbackBeforeAndDuringWave(t *testing.T) {
 	for _, checks := range []int{1, 2} {
-		w := ground(0, 0, m("a", 20, 10, 2), m("b", 21, 10, 3))
+		w := ground(0, 0, m("a", 70, 60, 2), m("b", 71, 60, 3))
 		w.Size = &[2]int{301, 201}
 		w.Estimate.Center = p{150, 100}
 		for _, m := range w.Mice {
 			w.SetCell(m.Position, game.Cell{Kind: game.Floor})
 		}
-		w.BallDangerHard[p{20, 10}] = 2
+		w.BallDangerHard[p{70, 60}] = 2
 		ctx, cancel := context.WithCancel(context.Background())
 		c := &cancelOnCheck{ctx, cancel, checks}
 		var pl Planner

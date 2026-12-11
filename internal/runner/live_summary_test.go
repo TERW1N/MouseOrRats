@@ -137,7 +137,7 @@ func TestRunnerPublishesEveryFiveTurnsAndOnBothRoundBoundaries(t *testing.T) {
 	f := &summaryAPI{fixtureAPI: fixtureAPI{t: t, cancel: cancel}, path: filepath.Join(dir, "live_summary.json")}
 	mouse := game.Mouse{ID: "m", HP: 100, Speed: 5, Position: game.Point{453, 454}, Pocket: game.Pocket{Coins: 2}}
 	for _, turn := range []int{3, 4, 5, 5, 6, 7} {
-		s := game.Snapshot{RoundID: "first", TurnNo: turn, NextTurnIn: .01, Mice: []game.Mouse{mouse}}
+		s := game.Snapshot{RoundID: "first", TurnNo: turn, NextTurnIn: .23, Mice: []game.Mouse{mouse}}
 		if turn == 5 {
 			s.Moves = []game.MoveResult{{MouseID: "m", Reason: "invalid"}}
 		}
@@ -146,7 +146,7 @@ func TestRunnerPublishesEveryFiveTurnsAndOnBothRoundBoundaries(t *testing.T) {
 		}
 		f.arenas = append(f.arenas, s)
 	}
-	f.arenas = append(f.arenas, game.Snapshot{RoundID: "second", TurnNo: 1, NextTurnIn: .01})
+	f.arenas = append(f.arenas, game.Snapshot{RoundID: "second", TurnNo: 1, NextTurnIn: .23})
 	r := Runner{API: f, Config: &game.ConfigFile{Path: "../../configs/bot.json"}, Planner: new(strategy.Planner),
 		Recorder: record.New(dir), Out: io.Discard, Log: log.New(io.Discard, "", 0)}
 	if err := r.Run(ctx); !errors.Is(err, context.Canceled) {

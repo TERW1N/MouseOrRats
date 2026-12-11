@@ -24,6 +24,7 @@ type job struct {
 	mouse            game.Mouse
 	search           *localSearch
 	spawn, returning bool
+	claimed          bool
 	mode             string
 	target           game.Point
 	action           game.MouseAction
@@ -85,6 +86,12 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 		}
 		cargo += m.Pocket.Coins
 		j := job{route: p.routes[m.ID], mouse: m, search: &p.local[i], spawn: w.Grid[m.Position].Kind == game.Spawn && m.ImmunityTurns == 0}
+		if r := j.route; r.hasEscapeGoal {
+			id := p.nav.index(r.escapeGoal)
+			if id < 0 || p.nav.cost[id] == 0 || p.nav.cost[id] == pinchUnknownCost {
+				r.hasEscapeGoal = false
+			}
+		}
 		cost := p.nav.distance(p.nav.index(m.Position))
 		travel := 0.0
 		if cost < unreachable {
@@ -100,7 +107,7 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 		hard := w.BallDangerHard[m.Position]
 		escape := len(fallback.Mice[len(d.jobs)].Path) > 0
 		j.action, j.mode = defend(m, d.w.DashHits[m.Position], hard, escape)
-		if w.BallParking[m.Position] > 0 && m.Equipment.Cap == 0 && escape {
+		if w.UnsafeStop(m.Position) || w.BallParking[m.Position] > 0 && m.Equipment.Cap == 0 && escape {
 			j.action, j.mode = game.MouseAction{}, ""
 		}
 		defending = defending || game.BallDamage(hard, m.Equipment.Cap) > 0
@@ -211,7 +218,7 @@ func (d *dispatch) free(m game.Mouse, p game.Point) bool {
 		return false
 	}
 	avoidDash := m.Pocket.Coins >= 2 || m.Equipment.Cap == 0 && d.w.BallDangerHard[m.Position] > 0
-	if id != "" && id != m.ID || d.w.Hazard(p, m.Equipment.Cap) {
+	if id != "" && id != m.ID || d.w.UnsafeStop(p) || game.BallDamage(d.w.BallDangerHard[p], m.Equipment.Cap) > 0 {
 		return false
 	}
 	if !avoidDash || m.ImmunityTurns > 0 || !d.w.DashDanger[p] {
@@ -232,10 +239,20 @@ func (d *dispatch) free(m game.Mouse, p game.Point) bool {
 }
 
 func (d *dispatch) claim(j *job, mode string, p game.Point) {
-	j.mode, j.target = mode, p
+	j.mode, j.target, j.claimed = mode, p, true
 	d.targets[p] = true
 	if steps := j.search.steps(p); steps >= 0 && steps <= j.mouse.Speed {
 		d.ends[p] = j.mouse.ID
+	}
+}
+
+func (d *dispatch) release(j *job) {
+	if j.claimed {
+		delete(d.targets, j.target)
+		if j.target != j.mouse.Position && d.ends[j.target] == j.mouse.ID {
+			delete(d.ends, j.target)
+		}
+		j.claimed = false
 	}
 }
 
@@ -338,7 +355,7 @@ func (d *dispatch) allocateLoot() {
 				return
 			}
 			detour, ok := d.detour(j, p)
-			if !ok {
+			if !ok || p == j.mouse.Position || d.w.BallDangerHard[p] != 0 || d.w.DashDanger[p] {
 				return
 			}
 			loot := d.w.Loot[p]
@@ -655,7 +672,7 @@ func (d *dispatch) move(index int) {
 		if j.mode == "" {
 			d.destination(j)
 		}
-		if j.target != m.Position || !d.free(m, m.Position) || j.mode == "search center" {
+		if j.target != m.Position || !d.free(m, m.Position) || j.mode == "search center" || j.mode == "loot" {
 			j.action.Path = d.gradient(j, index)
 			if len(j.action.Path) == 0 && j.action.Facing == "" && !d.free(m, m.Position) {
 				j.action.Path = d.escapePath(m, nil)
@@ -666,6 +683,7 @@ func (d *dispatch) move(index int) {
 		delete(d.ends, j.target)
 	}
 	if j.mode == "" || len(j.action.Path) == 0 && j.action.Facing == "" && j.target != m.Position {
+		d.release(j)
 		j.mode, j.target = "wait", m.Position
 	}
 	if index == 0 {
@@ -677,7 +695,6 @@ func (d *dispatch) move(index int) {
 	}
 	delete(d.ends, m.Position)
 	d.ends[end] = m.ID
-	j.route.triedLanding = end
 	j.action.ID = m.ID
 	d.result.Mice = append(d.result.Mice, j.action)
 	d.result.Goals[m.ID] = game.Goal{Mode: j.mode, Target: j.target}

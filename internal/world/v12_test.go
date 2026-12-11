@@ -26,7 +26,7 @@ func TestVisibleEvacuationCellsConfirmBeforeAnyLanding(t *testing.T) {
 	if len(w.Confirmed) != 0 {
 		t.Fatal("size alone confirmed an unseen exit", w.Confirmed)
 	}
-	tr.confirm(point{34, 28}, false) // An earlier inferred disappearance.
+	tr.confirmLogged(point{34, 28}) // Direct arena geometry supersedes an incompatible log.
 	frame(&tr, s)
 	want := []point{{38, 28}, {38, 29}}
 	if !slices.Equal(w.Confirmed, want) || w.Grid[point{34, 28}].Kind == game.ExitConfirmed ||
@@ -74,7 +74,7 @@ func TestRepeatedPollAddsNativeGeometryOnly(t *testing.T) {
 	var tr Tracker
 	s := game.Snapshot{RoundID: "late", TurnNo: 3, Mice: []game.Mouse{mouse("a", point{9, 7}, 2)}}
 	frame(&tr, s)
-	tr.confirm(point{36, 28}, false)
+	tr.confirmLogged(point{36, 28})
 	trip := tr.World.Expedition
 	s.EvacuationCells = []point{{38, 28}}
 	frame(&tr, s)
@@ -136,11 +136,12 @@ func TestT45To63PatrolParkingAndCause(t *testing.T) {
 	var tr Tracker
 	hatch, park, death := point{79, 400}, point{72, 404}, point{107, 399}
 	s := game.Snapshot{RoundID: "18517-ed7bbc", TurnNo: 45, Moves: []game.MoveResult{{MouseID: "a", Reason: "trap", Position: &hatch}}}
+	frame(&tr, game.Snapshot{RoundID: s.RoundID, TurnNo: 44})
 	frame(&tr, s)
 	if len(tr.World.TrapsKnown) != 0 {
 		t.Fatal("ambiguous stop became a hatch")
 	}
-	tr.ApplyLogs([]api.LogMessage{{Message: "mouse a fell into a hatch at [79 400] and died"}})
+	tr.ApplyLogs([]api.LogMessage{{Time: at.Add(45 * time.Second).Format(time.RFC3339Nano), Message: "mouse a fell into a hatch at [79 400] and died"}})
 	s.TurnNo, s.Moves, s.Traps = 50, nil, []game.VisibleTrap{ballAt(72, 404, game.Left, false)}
 	s.Cells = corridor(65, 75, 404)
 	frame(&tr, s)
@@ -176,6 +177,7 @@ func TestTrapConfirmationKeysMouseAndTurn(t *testing.T) {
 	var tr Tracker
 	a, b, c := point{1, 1}, point{2, 1}, point{3, 1}
 	s := game.Snapshot{RoundID: "r", TurnNo: 10, Moves: []game.MoveResult{{MouseID: "x", Position: &a, Reason: "trap"}, {MouseID: "y", Position: &b, Reason: "trap"}}}
+	frame(&tr, game.Snapshot{RoundID: s.RoundID, TurnNo: 9})
 	frame(&tr, s)
 	s.TurnNo, s.Moves = 11, []game.MoveResult{{MouseID: "x", Position: &c, Reason: "trap"}}
 	frame(&tr, s)

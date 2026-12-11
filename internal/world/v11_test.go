@@ -31,7 +31,7 @@ func TestNativeArenaSizeAndBagCap(t *testing.T) {
 		if w.MapSize() != [2]int{n, n} {
 			t.Fatal("omitted size lost the known bounds")
 		}
-		tr.confirm(point{n/2 - 1, n / 2}, true)
+		tr.confirmLogged(point{n/2 - 1, n / 2})
 		s.TurnNo++
 		frame(&tr, s)
 		if w.Estimate.Method != "confirmed exit" || w.Estimate.Center != (point{n/2 - 1, n / 2}) {

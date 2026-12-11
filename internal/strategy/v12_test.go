@@ -193,17 +193,18 @@ func TestScoutsReleaseAnchorsAndEscapeStall(t *testing.T) {
 	}
 	w.Moves = []game.MoveResult{{MouseID: "a", Reason: "collision"}}
 	for range 2 {
+		w.LastAccepted = game.Command{RoundID: w.RoundID, TurnNo: w.TurnNo, Mice: []game.MouseAction{{ID: "a", Path: []p{{11, 15}}}}}
 		w.TurnNo++
 		pl.Decide(context.Background(), w, cfg)
 	}
-	if a.escapeUntil != w.TurnNo+4 {
+	if a.escapeUntil != w.TurnNo+maxEscapeTurns {
 		t.Fatal("two collisions", a)
 	}
 	for range 7 {
 		w.TurnNo++
 		pl.Decide(context.Background(), w, cfg)
 	}
-	if b.escapeUntil != w.TurnNo+4 {
+	if b.escapeUntil != w.TurnNo+maxEscapeTurns {
 		t.Fatal("ten turns without progress", b)
 	}
 	w.Expedition.Number++

@@ -27,6 +27,9 @@ func (s *localSearch) slot(p game.Point) int {
 }
 
 func (s *localSearch) steps(p game.Point) int {
+	if s == nil || s.localGen == 0 {
+		return -1
+	}
 	i := s.slot(p)
 	if i < 0 || s.stamp[i] != s.localGen {
 		return -1
@@ -106,7 +109,10 @@ func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft 
 					steps <= m.Speed && avoidSoft && m.Equipment.Cap == 0 && w.BallDangerSoft[q] {
 					continue
 				}
-				if tr, known := w.TrapsKnown[q]; known && w.TurnNo+(steps-1)/max(1, m.Speed) >= tr.ActiveAgainTurn {
+				speed := max(1, m.Speed)
+				// A full-speed prefix ends here. Even in a longer local route
+				// it has to survive the next turn's stationary-trap phase.
+				if tr, known := w.TrapsKnown[q]; known && w.TurnNo+steps/speed >= tr.ActiveAgainTurn {
 					continue
 				}
 			}

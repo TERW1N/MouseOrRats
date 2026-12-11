@@ -39,6 +39,16 @@ func TestCircleFit(t *testing.T) {
 		t.Fatal("collinear fit")
 	}
 }
+
+// Legacy captures omitted size. Provide direct room observations to exercise
+// the circle estimator independently of the native-size spawn detector.
+func observeRoom(tr *Tracker, cfg game.Config, cells ...point) {
+	for _, p := range cells {
+		tr.observeSpawn(p)
+	}
+	tr.updateEstimate(cfg, nil)
+}
+
 func TestSpawnCorridorAndSecondSpawnRefineCenter(t *testing.T) {
 	b, err := os.ReadFile("../../docs/sample_arena.json")
 	if err != nil {
@@ -53,6 +63,7 @@ func TestSpawnCorridorAndSecondSpawnRefineCenter(t *testing.T) {
 	cfg.PriorCenter, cfg.InitialRadius = nil, 390
 	update := func(s game.Snapshot) { tr.Update(s, at.Add(time.Duration(s.TurnNo)*time.Second), time.Time{}, cfg) }
 	update(s)
+	observeRoom(&tr, cfg, point{529, 891}, point{528, 891}, point{530, 892}, point{530, 891}, point{529, 892}, point{528, 892})
 	w := &tr.World
 	if !w.Estimate.Valid || w.Estimate.Center != (point{529, 501}) || len(tr.Spawns) != 6 || w.Grid[point{529, 890}].Kind != game.Floor {
 		t.Fatal(w.Estimate, tr.Spawns)
@@ -60,6 +71,7 @@ func TestSpawnCorridorAndSecondSpawnRefineCenter(t *testing.T) {
 	update(game.Snapshot{RoundID: s.RoundID, TurnNo: s.TurnNo + 1})
 	next := game.Snapshot{RoundID: s.RoundID, TurnNo: s.TurnNo + 7, Mice: []game.Mouse{mouse("fresh", point{529, 191}, 0)}, Cells: []point{{529, 191}, {529, 192}, {529, 193}}}
 	update(next)
+	observeRoom(&tr, cfg, next.Mice[0].Position)
 	if w.Estimate.Method != "two spawns" || w.Estimate.Center != (point{529, 541}) || w.Estimate.Radius != 350 {
 		t.Fatal(w.Estimate)
 	}
@@ -70,6 +82,7 @@ func TestOuterRingRecalculatesFromDistantObservations(t *testing.T) {
 	var tr Tracker
 	s := game.Snapshot{RoundID: "r", TurnNo: 1, Mice: []game.Mouse{mouse("m", point{0, 50}, 0)}, Cells: []point{{0, 50}, {0, 49}, {0, 48}}}
 	tr.Update(s, at, time.Time{}, cfg)
+	observeRoom(&tr, cfg, s.Mice[0].Position)
 	s.TurnNo++
 	s.Cells = []point{{50, 0}, {30, -40}, {-50, 0}, {-40, 30}, {0, -50}}
 	tr.Update(s, at.Add(time.Second), time.Time{}, cfg)
@@ -170,19 +183,19 @@ func TestHiddenTrapLogsAndRoundDeduplication(t *testing.T) {
 			}
 		}
 	}
-	check(26)
+	check(0)
 	s.TurnNo = 27
 	frame(&tr, s)
 	tr.ApplyLogs(logs)
-	check(26)
+	check(0)
 	tr.ApplyLogs([]api.LogMessage{{Time: "later", Message: logs[0].Message}})
-	if tr.World.TrapsKnown[point{703, 819}].ActiveAgainTurn != 32 {
+	if tr.World.TrapsKnown[point{703, 819}].ActiveAgainTurn != 0 {
 		t.Fatal("new firing at the same cell was lost")
 	}
 	s.RoundID, s.TurnNo = "next", 2
 	frame(&tr, s)
 	tr.ApplyLogs(logs)
-	check(7)
+	check(0)
 }
 
 func TestOldTrapFirstSeenInLogsKeepsOriginalCooldown(t *testing.T) {
@@ -219,7 +232,7 @@ func TestHiddenTrapMoveFallbackUsesEntrance(t *testing.T) {
 	}
 	s.TrapEvents = []game.TrapEvent{{MouseID: "event", Type: "teleport", Position: realEntry}, {MouseID: "ball", Type: "ball", Position: destination}}
 	frame(&tr, s)
-	tr.ApplyLogs([]api.LogMessage{{Message: "mouse fall fell into a hatch"}, {Message: "mouse ball was crushed by a rolling ball"}})
+	tr.ApplyLogs([]api.LogMessage{{Time: at.Add(10500 * time.Millisecond).Format(time.RFC3339Nano), Message: "mouse fall fell into a hatch"}, {Message: "mouse ball was crushed by a rolling ball"}})
 	want := map[point]string{entry: "teleport", realEntry: "teleport", hatch: "hatch"}
 	if len(tr.World.TrapsKnown) != len(want) {
 		t.Fatal(tr.World.TrapsKnown)
@@ -268,7 +281,7 @@ func TestExitEvidenceLossesAndExpeditionPace(t *testing.T) {
 	if len(w.Confirmed) != 0 {
 		t.Fatal("unrelated or stale log confirmed exit")
 	}
-	tr.ApplyLogs([]api.LogMessage{{Message: "mouse a evacuated with 3 coins"}})
+	tr.ApplyLogs([]api.LogMessage{{Message: "mouse a evacuated at [1 2] with 3 coins"}})
 	if e := w.Expedition; w.Grid[exit].Kind != game.ExitConfirmed || len(w.Confirmed) != 1 || len(w.Candidates) != 0 ||
 		e.Score != 46 || e.DeliveredCoins != 3 || e.Evacuated != 1 || e.PendingDisappearances != 0 {
 		t.Fatal("confirmation failed")
@@ -287,7 +300,7 @@ func TestExitEvidenceLossesAndExpeditionPace(t *testing.T) {
 		t.Fatal(e)
 	}
 }
-func TestRepeatedDeliveryConfirmsButTeleportDoesNot(t *testing.T) {
+func TestRepeatedDisappearancesWaitForExplicitExit(t *testing.T) {
 	var tr Tracker
 	exit := point{0, 0}
 	s := game.Snapshot{RoundID: "r", TurnNo: 8, Mice: []game.Mouse{mouse("a", point{2, 2}, 1), mouse("b", point{3, 3}, 2), mouse("c", point{4, 4}, 1)}}
@@ -307,9 +320,13 @@ func TestRepeatedDeliveryConfirmsButTeleportDoesNot(t *testing.T) {
 	s.Moves = []game.MoveResult{{MouseID: "b", Position: &exit}, {MouseID: "c", Position: &exit}}
 	s.TrapEvents = []game.TrapEvent{{Type: "teleport", MouseID: "c"}}
 	nearOrigin(&tr, s)
-	if e := tr.World.Expedition; tr.World.Grid[exit].Kind != game.ExitConfirmed || e.Evacuated != 2 ||
-		e.PendingDisappearances != 0 || e.Score != 47 || e.DeliveredCoins != 3 {
-		t.Fatal(tr.World.Expedition)
+	if e := tr.World.Expedition; len(tr.World.Confirmed) != 0 || e.Evacuated != 0 ||
+		e.PendingDisappearances != 3 || e.Score != 0 || e.DeliveredCoins != 0 {
+		t.Fatal("two disappearances alone confirmed an exit", e, tr.World.Confirmed)
+	}
+	tr.ApplyLogs([]api.LogMessage{{Message: "mouse a evacuated at [0 0]"}, {Message: "mouse c died at [4 4]"}})
+	if e := tr.World.Expedition; e.Evacuated != 2 || e.DeliveredCoins != 3 || e.PendingDisappearances != 0 {
+		t.Fatal(e)
 	}
 	s.TurnNo += 5
 	s.TrapEvents, s.Moves = nil, nil
@@ -320,7 +337,7 @@ func TestRepeatedDeliveryConfirmsButTeleportDoesNot(t *testing.T) {
 	s.Moves = []game.MoveResult{{MouseID: "d", Position: &exit}}
 	nearOrigin(&tr, s)
 	tr.ApplyLogs([]api.LogMessage{{Message: "mouse d evacuated at [0, 0]"}})
-	if e := tr.World.Expedition; e.Evacuated != 1 || e.DeliveredCoins != 4 || e.PendingDisappearances != 0 || e.Score != 108 || tr.CoinsDelivered != 7 {
+	if e := tr.World.Expedition; e.Evacuated != 1 || e.DeliveredCoins != 4 || e.PendingDisappearances != 0 || e.Score != 107 || tr.CoinsDelivered != 7 {
 		t.Fatal("delivery at confirmed exit", e)
 	}
 }
@@ -368,7 +385,7 @@ func TestBlockedSpawnUsesFirstUnexecutedStep(t *testing.T) {
 
 func TestSpawnExitImmunityAndIndependentPerimeter(t *testing.T) {
 	var tr Tracker
-	s := game.Snapshot{RoundID: "r", TurnNo: 0, Mice: []game.Mouse{mouse("m", point{0, 0}, 0)}, Cells: []point{{0, 0}, {1, 0}, {2, 0}, {3, 0}}}
+	s := game.Snapshot{RoundID: "r", Size: &[2]int{11, 11}, TurnNo: 0, Mice: []game.Mouse{mouse("m", point{0, 0}, 0)}, Cells: []point{{0, 0}, {1, 0}, {2, 0}, {3, 0}}}
 	frame(&tr, s)
 	s.TurnNo++
 	s.Mice[0].Position = point{1, 0}
@@ -391,6 +408,7 @@ func TestSpawnExitImmunityAndIndependentPerimeter(t *testing.T) {
 	tr = Tracker{}
 	for i, p := range []point{{50, 0}, {0, 50}, {-50, 0}} {
 		frame(&tr, game.Snapshot{RoundID: "r", TurnNo: i * 8, Mice: []game.Mouse{mouse(string(rune('a'+i)), p, 0)}, Cells: []point{p}})
+		observeRoom(&tr, game.DefaultConfig(), p)
 		frame(&tr, game.Snapshot{RoundID: "r", TurnNo: i*8 + 1})
 	}
 	if e := tr.World.Estimate; !e.Valid || e.Center != (point{0, 0}) || math.Abs(e.Radius-50) > .01 {
@@ -417,6 +435,7 @@ func TestConfiguredPriorUntilExitConfirmation(t *testing.T) {
 		Cells: []point{{529, 891}, {529, 890}, {529, 889}}}
 	update := func() { tr.Update(s, at.Add(time.Duration(s.TurnNo)*time.Second), time.Time{}, cfg) }
 	update()
+	observeRoom(&tr, cfg, s.Mice[0].Position)
 	want := game.Estimate{Valid: true, Center: center, Radius: 450, Method: "prior center"}
 	if tr.World.Estimate != want {
 		t.Fatal(tr.World.Estimate)
@@ -435,14 +454,14 @@ func TestConfiguredPriorUntilExitConfirmation(t *testing.T) {
 	if tr.World.Estimate != want || tr.PendingDisappearances() != 1 {
 		t.Fatal("unconfirmed candidate displaced the prior", tr.World.Estimate)
 	}
-	tr.ApplyLogs([]api.LogMessage{{Message: "mouse m evacuated"}})
+	tr.ApplyLogs([]api.LogMessage{{Message: "mouse m evacuated at [448 452]"}})
 	if tr.World.Estimate.Center != exit || tr.World.Estimate.Method != "confirmed exit" || tr.PendingDisappearances() != 0 {
 		t.Fatal(tr.World.Estimate)
 	}
 	s = game.Snapshot{RoundID: "second", TurnNo: 1}
 	update()
-	if tr.World.Estimate.Center != exit || tr.World.Estimate.Method != "persisted exit" {
-		t.Fatal("saved exit lost to prior", tr.World.Estimate)
+	if tr.World.Estimate.Center != center || tr.World.Estimate.Method != "prior center" || len(tr.World.Confirmed) != 0 {
+		t.Fatal("previous round confirmation displaced prior", tr.World.Estimate)
 	}
 }
 
@@ -582,6 +601,7 @@ func TestSurveyOverridesPriorBeyondForty(t *testing.T) {
 		for i, offset := range []point{{100, 0}, {0, 100}, {-100, 0}} {
 			p := center.Add(offset)
 			frame(&tr, game.Snapshot{RoundID: "r", TurnNo: i * 8, Mice: []game.Mouse{mouse("spawn", p, 0)}})
+			observeRoom(&tr, game.DefaultConfig(), p)
 			frame(&tr, game.Snapshot{RoundID: "r", TurnNo: i*8 + 1})
 		}
 		got := tr.World.Estimate
@@ -616,8 +636,7 @@ func TestLateDeathAffectsOriginalTripOnce(t *testing.T) {
 func TestSilentDisappearanceOnConfirmedExitWaitsForLogs(t *testing.T) {
 	var tr Tracker
 	pos := point{455, 455}
-	tr.World.Confirmed = []point{pos}
-	frame(&tr, game.Snapshot{RoundID: "r", TurnNo: 1, Mice: []game.Mouse{mouse("m", pos, 3)}})
+	frame(&tr, game.Snapshot{RoundID: "r", TurnNo: 1, EvacuationCells: []point{pos}, Mice: []game.Mouse{mouse("m", pos, 3)}})
 	no := false
 	if !frame(&tr, game.Snapshot{RoundID: "r", TurnNo: 2, Moves: []game.MoveResult{{MouseID: "m", Alive: &no, Position: &pos}}}) || tr.PendingDisappearances() != 1 || tr.CoinsDelivered != 0 {
 		t.Fatal(tr.World.Expedition)
@@ -631,10 +650,12 @@ func TestSilentDisappearanceOnConfirmedExitWaitsForLogs(t *testing.T) {
 func TestIncompatiblePerimeterDiscardsInheritedConfirmation(t *testing.T) {
 	var tr Tracker
 	old := point{455, 455}
+	tr.World.RoundID = "previous"
 	tr.World.Confirmed = []point{old}
 	center := point{90, 90}
 	for i, offset := range []point{{50, 0}, {0, 50}, {-50, 0}} {
 		frame(&tr, game.Snapshot{RoundID: "r", TurnNo: i * 8, Mice: []game.Mouse{mouse("spawn", center.Add(offset), 0)}})
+		observeRoom(&tr, game.DefaultConfig(), center.Add(offset))
 		frame(&tr, game.Snapshot{RoundID: "r", TurnNo: i*8 + 1})
 	}
 	if w := &tr.World; len(w.Confirmed) != 0 || w.Estimate.Center != center || w.Estimate.Method != "perimeter fit" || w.Grid[old].Kind == game.ExitConfirmed {

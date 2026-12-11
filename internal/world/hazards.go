@@ -291,6 +291,9 @@ func rememberTrap(w *game.World, p game.Point, kind string, firedTurn int) {
 	delete(w.OwnSafe, p)
 	delete(w.EnemySafe, p)
 	again := firedTurn + 6
+	if firedTurn < 0 {
+		again = 0 // The rolling log predates the continuous arena window.
+	}
 	if old, ok := w.TrapsKnown[p]; !ok || again > old.ActiveAgainTurn {
 		if !ok || old.Type != kind {
 			w.MarkNavDirty(p)

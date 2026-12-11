@@ -301,6 +301,8 @@ type Expedition struct {
 }
 type World struct {
 	Snapshot
+	LastAccepted       Command // Sanitized, accepted by the server. Check round and turn before use.
+	NewLoot            []Point // Newly observed or replenished piles in this arena.
 	Grid               Grid
 	GridVersion        uint64
 	DirtyCells         []Point
@@ -348,6 +350,18 @@ func (w *World) MarkNavDirty(p Point) {
 func (w *World) Hazard(p Point, cap int) bool {
 	tr, known := w.TrapsKnown[p]
 	return BallDamage(w.BallDangerHard[p], cap) > 0 || known && w.TurnNo >= tr.ActiveAgainTurn
+}
+
+// A landing remains occupied during phase one of the following turn.
+func (w *World) UnsafeStop(p Point) bool {
+	tr, known := w.TrapsKnown[p]
+	return known && w.TurnNo+1 >= tr.ActiveAgainTurn
+}
+
+func (w *World) SurvivesRearmingHatch(m Mouse, p Point, ballContacts int) bool {
+	tr := w.TrapsKnown[p]
+	return tr.Type == "hatch" && tr.ActiveAgainTurn == w.TurnNo+1 &&
+		(m.Equipment.Cap > ballContacts || m.HP > 50)
 }
 func (w *World) TurnsRemaining() int {
 	if w.RoundEndAt.IsZero() || w.TurnDuration <= 0 {

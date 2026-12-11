@@ -59,8 +59,10 @@ func scheduleFrom(r api.RoundsResp, received time.Time) schedule {
 }
 
 const plannerBudget = 350 * time.Millisecond
-const logReserve = 750 * time.Millisecond
-const earlyLogTimeout = 250 * time.Millisecond
+const earlyLogTimeout = 220 * time.Millisecond
+const plannerReserve = 250 * time.Millisecond
+const postReserve = 150 * time.Millisecond
+const moveMargin = 40 * time.Millisecond
 
 func decide(ctx context.Context, p game.Planner, w *game.World, cfg game.Config) (game.TickDecision, []string) {
 	budget, cancel := context.WithTimeout(ctx, plannerBudget)
@@ -155,7 +157,7 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 	saveExit := func(hadConfirmed bool) {
 		w := &t.World
 		if len(w.Confirmed) > 0 || hadConfirmed {
-			known = knownExit{BaseURL: base, MapSize: w.MapSize(), MapScaleHint: w.Estimate.Radius, ConfirmedCells: slices.Clone(w.Confirmed)}
+			known = knownExit{RoundID: w.RoundID, BaseURL: base, MapSize: w.MapSize(), MapScaleHint: w.Estimate.Radius, ConfirmedCells: slices.Clone(w.Confirmed)}
 		}
 		if !known.equal(saved) {
 			if err := writeKnownExit(exitPath, known); err != nil {
@@ -225,14 +227,8 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 			if err := r.Config.Reload(); err != nil {
 				r.Log.Printf("config warning: %v; using last valid settings", err)
 			}
-			if id != t.World.RoundID {
-				known.seed(&t, base, s)
-				if len(t.World.Confirmed) > 0 || t.ExitHint != nil {
-					arenaEntry.Debug = &record.Debug{Confirmed: t.World.Confirmed}
-					if t.ExitHint != nil {
-						arenaEntry.Debug.Estimate = game.Estimate{Valid: true, Center: *t.ExitHint, Method: "cached exit hint"}
-					}
-				}
+			if id != t.World.RoundID && known.seed(&t, base, s) {
+				arenaEntry.Debug = &record.Debug{Confirmed: known.ConfirmedCells, ExitRoundID: known.RoundID}
 			}
 		}
 		if err := appendHTTP(arenaEntry); err != nil {
@@ -255,7 +251,7 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 		if t.World.RoundID == id && t.World.TurnNo >= turn {
 			if t.World.TurnNo == turn {
 				hadConfirmed := len(t.World.Confirmed) > 0
-				t.Update(s, received.Add(sched.offset), t.World.RoundEndAt, r.Config.Value)
+				t.UpdateTimed(s, received.Add(sched.offset), t.World.RoundEndAt, r.Config.Value, raw.Latency)
 				saveExit(hadConfirmed)
 			}
 			if err := sleepAfterTurn(ctx, received, s.NextTurnIn); err != nil {
@@ -271,9 +267,9 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 			refresh = time.Time{}
 			end = time.Time{}
 		}
-		hadConfirmed := len(t.World.Confirmed) > 0
+		hadConfirmed := t.World.RoundID == id && len(t.World.Confirmed) > 0
 		early := game.EarlyLogs(t.World.Snapshot, s)
-		wantLogs = t.Update(s, received.Add(sched.offset), end, cfg) || wantLogs || early || slices.ContainsFunc(s.Moves, moveNeedsLogs)
+		wantLogs = t.UpdateTimed(s, received.Add(sched.offset), end, cfg, raw.Latency) || wantLogs || early || slices.ContainsFunc(s.Moves, moveNeedsLogs)
 		for _, m := range s.Moves {
 			if m.Reason == "invalid" {
 				live.invalidMoves++
@@ -292,46 +288,54 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 			}
 			return nil
 		}
+		turnEnd := received.Add(time.Duration(s.NextTurnIn * float64(time.Second)))
+		if !end.IsZero() {
+			turnEnd = minTime(turnEnd, end.Add(-sched.offset))
+		}
+		if deadline, ok := ctx.Deadline(); ok {
+			turnEnd = minTime(turnEnd, deadline)
+		}
+		rtt := raw.Latency
+		if rounds != nil {
+			rtt = max(rtt, time.Duration(rounds.LatencyMs*float64(time.Millisecond)))
+		}
 		polled := false
-		if early {
-			rtt := raw.Latency
-			if rounds != nil {
-				rtt = max(rtt, time.Duration(rounds.LatencyMs*float64(time.Millisecond)))
-			}
-			deadline := received.Add(time.Duration(s.NextTurnIn*float64(time.Second)) - plannerBudget - rtt)
-			if taskEnd, ok := ctx.Deadline(); ok {
-				deadline = minTime(deadline, taskEnd.Add(-plannerBudget-rtt))
-			}
-			if !end.IsZero() {
-				deadline = minTime(deadline, end.Add(-sched.offset-plannerBudget-rtt))
-			}
-			if quota, ok := r.API.(interface{ PreMoveLogDelay() time.Duration }); ok {
-				if delay := quota.PreMoveLogDelay(); time.Until(deadline) >= logReserve+delay {
-					if delay > 0 {
-						if err := sleep(ctx, delay); err != nil {
-							return err
-						}
+		if quota, ok := r.API.(interface{ PreMoveLogDelay() time.Duration }); early && ok {
+			reserve := earlyLogTimeout + plannerReserve + postReserve + rtt
+			delay := quota.PreMoveLogDelay()
+			if time.Until(turnEnd) >= delay+reserve {
+				if delay > 0 {
+					if err := sleep(ctx, delay); err != nil {
+						return err
 					}
-					if time.Until(deadline) >= logReserve && quota.PreMoveLogDelay() == 0 {
-						short, cancel := context.WithTimeout(ctx, earlyLogTimeout)
-						err := pollLogs(short)
-						cancel()
-						if err != nil {
-							return err
-						}
-						polled = true
+				}
+				if time.Until(turnEnd) >= reserve && quota.PreMoveLogDelay() == 0 {
+					short, cancel := context.WithTimeout(ctx, earlyLogTimeout)
+					err := pollLogs(short)
+					cancel()
+					if err != nil {
+						return err
 					}
+					polled = true
 				}
 			}
 		}
-		d, notes := decide(ctx, r.Planner, &t.World, cfg)
+		planCtx, endPlan := context.WithDeadline(ctx, turnEnd.Add(-postReserve-rtt))
+		d, notes := decide(planCtx, r.Planner, &t.World, cfg)
+		endPlan()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		for _, n := range notes {
 			r.Log.Print(n)
 		}
-		_, move, moveErr := r.API.PostMove(ctx, d.Command)
+		moveCtx, endMove := context.WithDeadline(ctx, turnEnd.Add(-moveMargin))
+		var move api.RawHTTP
+		moveErr := moveCtx.Err()
+		if moveErr == nil {
+			_, move, moveErr = r.API.PostMove(moveCtx, d.Command)
+		}
+		endMove()
 		if err := appendHTTP(record.Exchange("move", id, turn, move, moveErr)); err != nil {
 			return err
 		}
@@ -341,8 +345,11 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 			r.Log.Printf("move [%d]: %v", turn, moveErr)
 			notes = append(notes, moveErr.Error())
 		}
-		if wantLogs && !polled && ctx.Err() == nil {
-			if err := pollLogs(ctx); err != nil {
+		if remaining := time.Until(turnEnd); wantLogs && !polled && ctx.Err() == nil && remaining >= postReserve {
+			short, cancel := context.WithDeadline(ctx, minTime(time.Now().Add(earlyLogTimeout), turnEnd.Add(-120*time.Millisecond)))
+			err := pollLogs(short)
+			cancel()
+			if err != nil {
 				return err
 			}
 		}

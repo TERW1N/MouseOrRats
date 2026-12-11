@@ -87,42 +87,17 @@ func ValidateAndSanitize(w *game.World, d game.TickDecision) (game.TickDecision,
 	// A collision or an omitted command can leave a mouse standing on a
 	// parked ball. Prefer an unoccupied safe landing if waiting is lethal.
 	for _, m := range w.Mice {
-		if m.HP <= 0 || m.Speed <= 0 {
-			continue
-		}
 		a := actions[m.ID]
-		if len(a.Path) != 0 {
+		if m.HP <= 0 || m.Speed <= 0 || len(a.Path) > 0 {
 			continue
 		}
-		hits := w.BallContacts(m.Position, nil)
-		if w.BallParking[m.Position] == 0 || m.Equipment.Cap > 0 {
-			if game.BallDamage(hits, m.Equipment.Cap) < min(100, m.HP+50*a.Heal) {
-				continue
-			}
+		hit := game.BallDamage(w.BallContacts(m.Position, nil), m.Equipment.Cap)
+		if !w.UnsafeStop(m.Position) && (hit == 0 || a.Heal > 0 && hit < min(100, m.HP+50*a.Heal)) {
+			continue
 		}
-		for _, dir := range game.Directions {
-			q := m.Position.Add(dir.Delta())
-			if !w.InBounds(q) || !w.Grid.CanStep(m.Position, q) || w.Hazard(q, m.Equipment.Cap) {
-				continue
-			}
-			occupied := slices.ContainsFunc(w.Mice, func(other game.Mouse) bool { return other.HP > 0 && other.Position == q }) ||
-				slices.ContainsFunc(w.Enemy, func(other game.EnemyMouse) bool { return other.Position == q })
-			if occupied {
-				continue
-			}
-			taken := false
-			for _, other := range actions {
-				if n := len(other.Path); n > 0 && other.Path[n-1] == q {
-					taken = true
-					break
-				}
-			}
-			if taken {
-				continue
-			}
-			actions[m.ID] = game.MouseAction{ID: m.ID, Path: []game.Point{q}, Equip: a.Equip}
-			warnings = append(warnings, m.ID+": unsafe stationary ball contact")
-			break
+		if path := emergencyPath(w, m, actions); len(path) > 0 {
+			actions[m.ID] = game.MouseAction{ID: m.ID, Path: path, Equip: a.Equip}
+			warnings = append(warnings, m.ID+": unsafe stationary landing")
 		}
 	}
 	for _, m := range w.Mice {
@@ -183,15 +158,72 @@ func sanitize(w *game.World, m game.Mouse, a game.MouseAction) (game.MouseAction
 	}
 	land := safeLanding(w, m, clean.Path)
 	if len(land) != len(clean.Path) {
-		warnings = append(warnings, "unsafe ball landing")
+		warnings = append(warnings, "unsafe landing")
 	}
 	clean.Path = land
 	return clean, warnings
 }
 
 func safeLanding(w *game.World, m game.Mouse, path []game.Point) []game.Point {
-	for len(path) > 0 && game.BallDamage(w.BallContacts(m.Position, path), m.Equipment.Cap) > 0 {
+	for len(path) > 0 && (w.UnsafeStop(path[len(path)-1]) || game.BallDamage(w.BallContacts(m.Position, path), m.Equipment.Cap) > 0) {
 		path = path[:len(path)-1]
 	}
 	return path
+}
+
+// Only used after ordinary paths and endpoint collisions have been resolved.
+// Cross a cooling hatch when possible. Keep a survivable N+5 hatch landing
+// in reserve until every reachable safe stop has been considered.
+func emergencyPath(w *game.World, m game.Mouse, actions map[string]game.MouseAction) []game.Point {
+	occupied := make(map[game.Point]bool)
+	for _, other := range w.Mice {
+		if other.ID == m.ID || other.HP <= 0 {
+			continue
+		}
+		p := other.Position
+		if path := actions[other.ID].Path; len(path) > 0 {
+			p = path[len(path)-1]
+		}
+		occupied[p] = true
+	}
+	for _, enemy := range w.Enemy {
+		occupied[enemy.Position] = true
+	}
+	type node struct {
+		p    game.Point
+		path []game.Point
+	}
+	seen := map[game.Point]bool{m.Position: true}
+	queue := []node{{p: m.Position}}
+	var forced []game.Point
+	for i := 0; i < len(queue); i++ {
+		from := queue[i]
+		if len(from.path) >= m.Speed {
+			continue
+		}
+		for _, dir := range game.Directions {
+			p := from.p.Add(dir.Delta())
+			if seen[p] || !w.InBounds(p) || !w.Grid.CanStep(from.p, p) || w.StepHazard(p, m.Equipment.Cap) {
+				continue
+			}
+			path := append(slices.Clone(from.path), p)
+			hits := w.BallContacts(m.Position, path)
+			if game.BallDamage(hits-w.BallParking[p], m.Equipment.Cap) > 0 {
+				continue
+			}
+			seen[p] = true
+			if !occupied[p] && game.BallDamage(hits, m.Equipment.Cap) <= 0 {
+				if !w.UnsafeStop(p) {
+					return path
+				}
+				if forced == nil && w.SurvivesRearmingHatch(m, p, hits) {
+					forced = path
+				}
+			}
+			if w.Grid[p].Kind != game.Unknown {
+				queue = append(queue, node{p, path})
+			}
+		}
+	}
+	return forced
 }

@@ -14,6 +14,7 @@ import (
 )
 
 type knownExit struct {
+	RoundID        string       `json:"roundId"`
 	BaseURL        string       `json:"baseURL"`
 	MapSize        [2]int       `json:"mapSize"`
 	MapScaleHint   float64      `json:"mapScaleHint"`
@@ -46,22 +47,16 @@ func readKnownExit(path string) (knownExit, error) {
 	return k, nil
 }
 
-func (k knownExit) seed(t *world.Tracker, base string, s game.Snapshot) {
-	t.World.Confirmed, t.ExitHint, t.World.Size = nil, nil, s.Size
-	if size := s.MapSize(); size == [2]int{} || k.MapSize != size || base == "" ||
+func (k knownExit) seed(t *world.Tracker, base string, s game.Snapshot) bool {
+	if size := s.MapSize(); size == [2]int{} || k.MapSize != size || k.RoundID == "" || k.RoundID != s.RoundID || base == "" ||
 		strings.TrimRight(k.BaseURL, "/") != base || len(k.ConfirmedCells) == 0 {
-		return
+		return false
 	}
-	for _, p := range k.ConfirmedCells {
-		if !s.InBounds(p) {
-			return
-		}
-	}
-	t.World.Confirmed = slices.Clone(k.ConfirmedCells)
+	return t.SeedExit(k.RoundID, k.MapSize, k.ConfirmedCells)
 }
 
 func (k knownExit) equal(other knownExit) bool {
-	return k.BaseURL == other.BaseURL && k.MapSize == other.MapSize && k.MapScaleHint == other.MapScaleHint && slices.Equal(k.ConfirmedCells, other.ConfirmedCells)
+	return k.RoundID == other.RoundID && k.BaseURL == other.BaseURL && k.MapSize == other.MapSize && k.MapScaleHint == other.MapScaleHint && slices.Equal(k.ConfirmedCells, other.ConfirmedCells)
 }
 
 func writeKnownExit(path string, k knownExit) error {

@@ -3,6 +3,11 @@ package game
 // EarlyLogs identifies new evidence of damage in this arena, including a
 // loss for which the server supplied no move result.
 func EarlyLogs(prev, next Snapshot) bool {
+	for _, trap := range next.TrapEvents {
+		if trap.Type == "hatch" || trap.Type == "teleport" {
+			return true
+		}
+	}
 	for _, m := range next.Moves {
 		if m.Reason == "trap" || m.Reason == "teleport" {
 			return true

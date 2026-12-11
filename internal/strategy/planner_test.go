@@ -29,6 +29,7 @@ func TestSampleAllFiveLeaveSpawnInOneTurn(t *testing.T) {
 	}
 	var tr world.Tracker
 	cfg := game.DefaultConfig()
+	a.TurnNo, a.Size = 1, &[2]int{911, 911}
 	tr.Update(a, time.Unix(100, 0), time.Time{}, cfg)
 	w := &tr.World
 	baseline := len(w.Grid)
@@ -204,7 +205,7 @@ func TestSimultaneousConfirmedEvacuations(t *testing.T) {
 	s.Mice = nil
 	s.Moves = []game.MoveResult{{MouseID: "a", Position: &left}, {MouseID: "b", Position: &right}}
 	update()
-	tr.ApplyLogs([]api.LogMessage{{Message: "a evacuated"}, {Message: "b evacuated"}})
+	tr.ApplyLogs([]api.LogMessage{{Message: "a evacuated at [3 0]"}, {Message: "b evacuated at [5 0]"}})
 	s.TurnNo += 5
 	s.Moves = nil
 	s.Mice = []game.Mouse{m("flexible", 4, 0, 5), m("only-left", 1, 0, 4)}
@@ -256,7 +257,7 @@ func TestExitParkingOnlyAfterAllSafeProbesExhausted(t *testing.T) {
 	}
 }
 
-func TestRoundChangeKeepsOnlyConfirmedExitAnchor(t *testing.T) {
+func TestRoundChangeDropsPreviousExitAndTrip(t *testing.T) {
 	var tr world.Tracker
 	cfg := game.DefaultConfig()
 	exit, wall, trap := p{7, 3}, p{6, 4}, p{10, 5}
@@ -267,22 +268,22 @@ func TestRoundChangeKeepsOnlyConfirmedExitAnchor(t *testing.T) {
 	s.Mice = s.Mice[1:]
 	s.Moves = []game.MoveResult{{MouseID: "a", Position: &exit}}
 	tr.Update(s, time.Unix(11, 0), time.Time{}, cfg)
-	tr.ApplyLogs([]api.LogMessage{{Message: "a evacuated"}})
+	tr.ApplyLogs([]api.LogMessage{{Message: "a evacuated at [7 3]"}})
 	w := &tr.World
-	if w.Expedition.Score != 61 || w.Grid[wall].Kind != game.Wall || w.TrapsKnown[trap].Type != "hatch" || len(tr.Spawns) == 0 {
+	if w.Expedition.Score != 61 || w.Grid[wall].Kind != game.Wall || w.TrapsKnown[trap].Type != "hatch" {
 		t.Fatal("fixture", w.Expedition, tr.Spawns)
 	}
 	s = game.Snapshot{RoundID: "new", TurnNo: 1}
 	tr.Update(s, time.Unix(12, 0), time.Time{}, cfg)
-	if !slices.Equal(w.Confirmed, []p{exit}) || !w.Estimate.Valid || w.Estimate.Center != exit || w.Estimate.Method != "persisted exit" ||
-		w.Grid[exit].Kind != game.ExitConfirmed || len(w.Grid) != 1 || len(w.TrapsKnown)+len(w.Loot)+len(w.Visits)+len(tr.Spawns) != 0 || w.Expedition != (game.Expedition{}) {
+	if len(w.Confirmed) != 0 || w.Estimate.Method != "prior center" ||
+		w.Grid[exit].Kind != game.Unknown || len(w.Grid) != 0 || len(w.TrapsKnown)+len(w.Loot)+len(w.Visits)+len(tr.Spawns) != 0 || w.Expedition != (game.Expedition{}) {
 		t.Fatal(w.Estimate, w.Grid, w.Expedition)
 	}
 	s.TurnNo++
 	s.Mice = []game.Mouse{m("new", 20, 20, 0)}
 	s.Cells = []p{{20, 20}, {21, 20}, {22, 20}, wall}
 	tr.Update(s, time.Unix(13, 0), time.Time{}, cfg)
-	if w.Estimate.Center != exit || w.Estimate.Method != "persisted exit" || w.Grid[wall].Kind != game.Floor {
+	if len(w.Confirmed) != 0 || w.Estimate.Method != "prior center" || w.Grid[wall].Kind != game.Floor {
 		t.Fatal(w.Estimate, w.Grid[wall])
 	}
 }
@@ -429,12 +430,12 @@ func TestExpeditionFromSpawnToDeliveredCoins(t *testing.T) {
 	mouse := m("courier", 0, 0, 0)
 	mouse.Speed = 2
 	exit, stack := p{7, 0}, p{3, 0}
-	arena := game.Snapshot{RoundID: "corridor"}
+	arena := game.Snapshot{RoundID: "corridor", Size: &[2]int{15, 3}}
 	for x := 0; x <= exit[0]; x++ {
 		arena.Cells = append(arena.Cells, p{x, 0})
 	}
 	arena.Coins = []game.LootStack{{stack[0], stack[1], 4}}
-	for turn := 0; turn < 12; turn++ {
+	for turn := 1; turn < 12; turn++ {
 		arena.TurnNo = turn
 		arena.Mice = []game.Mouse{mouse}
 		if mouse.Position == exit {
@@ -445,7 +446,7 @@ func TestExpeditionFromSpawnToDeliveredCoins(t *testing.T) {
 			if !logs {
 				t.Fatal("missing evacuation check")
 			}
-			tracker.ApplyLogs([]api.LogMessage{{Message: "mouse courier evacuated with 4 coins"}})
+			tracker.ApplyLogs([]api.LogMessage{{Message: "mouse courier evacuated at [7 0] with 4 coins"}})
 			w := &tracker.World
 			if w.Expedition.Score != 61 || w.Expedition.DeliveredCoins != 4 || !slices.Contains(w.Confirmed, exit) {
 				t.Fatal(w.Expedition, w.Confirmed)

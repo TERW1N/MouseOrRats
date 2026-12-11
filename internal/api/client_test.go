@@ -265,3 +265,7 @@ func TestLootStackWireForms(t *testing.T) {
 		t.Fatal(string(wire), err)
 	}
 }
+
+// SetTransportForTest keeps the production exchange and quota paths while
+// letting the external runner integration test serve requests in memory.
+func SetTransportForTest(c *Client, transport http.RoundTripper) { c.http.Transport = transport }

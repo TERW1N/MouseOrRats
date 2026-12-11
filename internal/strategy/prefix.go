@@ -54,7 +54,7 @@ func (d *dispatch) fallback() game.TickDecision {
 			path = d.escapePath(m, claimed)
 		}
 		a, mode := defend(m, w.DashHits[m.Position], w.BallDangerHard[m.Position], len(path) > 0)
-		if w.BallParking[m.Position] > 0 && m.Equipment.Cap == 0 && len(path) > 0 {
+		if w.UnsafeStop(m.Position) || w.BallParking[m.Position] > 0 && m.Equipment.Cap == 0 && len(path) > 0 {
 			a, mode = game.MouseAction{}, ""
 		}
 		target := m.Position
@@ -86,6 +86,9 @@ func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.
 	seen := map[game.Point]bool{m.Position: true}
 	bestDmg, bestParent := m.HP, -1
 	var bestEnd game.Point
+	forcedParent := -1
+	var forcedEnd game.Point
+	unsafeHere := d.w.UnsafeStop(m.Position) || game.BallDamage(d.w.BallDangerHard[m.Position], m.Equipment.Cap) > 0
 	for i := 0; i < len(nodes); i++ {
 		from := nodes[i]
 		if from.steps >= min(localRadius, m.Speed) {
@@ -98,26 +101,28 @@ func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.
 			}
 			// The fallback tree can cross two different ball legs with a cap.
 			// Reject that branch before accepting a superficially safe landing.
-			unsafeLanding := d.w.Hazard(p, m.Equipment.Cap)
+			hits := d.w.BallDangerHard[p]
 			if m.Equipment.Cap > 0 && len(d.w.BallDangerHard) > 0 {
 				var path [localRadius]game.Point
 				path[from.steps] = p
 				for k := i; nodes[k].steps > 0; k = nodes[k].parent {
 					path[nodes[k].steps-1] = nodes[k].p
 				}
-				hits := d.w.BallContacts(m.Position, path[:from.steps+1])
+				hits = d.w.BallContacts(m.Position, path[:from.steps+1])
 				if hits-d.w.BallParking[p] > 1 {
 					continue
 				}
-				unsafeLanding = unsafeLanding || hits > 1
 			}
 			id := d.ends[p]
-			if !unsafeLanding && !claimed[p] && (id == "" || id == m.ID) {
+			if game.BallDamage(hits, m.Equipment.Cap) <= 0 && !claimed[p] && (id == "" || id == m.ID) {
 				damage := incoming(d.w.DashHits[p], dir, m.Equipment.Armor > 0)
 				if m.ImmunityTurns > 0 {
 					damage = 0
 				}
-				if damage < bestDmg {
+				if unsafeHere && forcedParent < 0 && damage < m.HP && d.w.SurvivesRearmingHatch(m, p, hits) {
+					forcedParent, forcedEnd = i, p
+				}
+				if !d.w.UnsafeStop(p) && damage < bestDmg {
 					bestDmg, bestParent, bestEnd = damage, i, p
 					if damage == 0 {
 						break
@@ -132,6 +137,9 @@ func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.
 		if bestDmg == 0 {
 			break
 		}
+	}
+	if bestParent < 0 {
+		bestParent, bestEnd = forcedParent, forcedEnd
 	}
 	if bestParent < 0 {
 		return nil
@@ -191,18 +199,27 @@ func (n *FlatNav) forwardView(end, delta, side int, downhill bool) (bonus int, o
 // Distant approaches share the Dial potential, including directed spawn doors.
 func (d *dispatch) waypoint(j *job) (game.Point, bool) {
 	m := j.mouse
-	precise := j.mode == "loot" || j.mode == "scout branch" || j.spawn || j.mode == "queue" ||
-		j.search != nil && j.search.steps(j.target) >= 0 && j.search.steps(j.target) <= m.Speed ||
-		(j.mode == "search center" || j.mode == "exit" || j.mode == "approach" || j.mode == "check candidate") && j.search != nil && j.search.steps(j.target) > 0
-	if r := j.route; r != nil && (r.escapeUntil > d.w.TurnNo || d.w.TurnNo-r.progressTurn >= 10) && !j.spawn {
-		steps := j.search.steps(j.target)
-		immediate := steps > 0 && steps <= m.Speed && (j.mode == "exit" || j.mode == "check candidate" || j.mode == "loot" && needsSupplies(m))
-		if !immediate {
-			if p, ok := d.escapeWaypoint(j); ok {
-				return p, true
-			}
+	steps := j.search.steps(j.target)
+	immediate := steps > 0 && steps <= m.Speed && (j.mode == "exit" || j.mode == "check candidate")
+	if j.mode == "loot" && steps <= m.Speed {
+		if steps > 0 && d.w.BallDangerHard[j.target] == 0 && !d.w.DashDanger[j.target] &&
+			d.safePath(j, j.search.path(j.target, m.Speed)) {
+			return j.target, true
+		}
+		d.release(j)
+		d.destination(j)
+	}
+	if r := j.route; r != nil && r.escapeUntil > d.w.TurnNo && !j.spawn && !immediate {
+		if p, ok := d.escapeWaypoint(j); ok {
+			d.release(j)
+			j.mode, j.target = "escape", r.escapeGoal
+			return p, true
 		}
 	}
+	steps = j.search.steps(j.target)
+	precise := j.mode == "loot" || j.mode == "scout branch" || j.spawn || j.mode == "queue" ||
+		steps >= 0 && steps <= m.Speed ||
+		(j.mode == "search center" || j.mode == "exit" || j.mode == "approach" || j.mode == "check candidate") && steps > 0
 	if precise && j.search != nil {
 		if path := j.search.path(j.target, m.Speed); len(path) > 0 {
 			return path[len(path)-1], true
@@ -282,6 +299,7 @@ func (d *dispatch) bypassWaypoint(m game.Mouse) (game.Point, bool) {
 func (d *dispatch) gradient(j *job, index int) []game.Point {
 	m, n, s := j.mouse, d.nav, d.bypass
 	goal, precise := d.waypoint(j)
+	immediateLoot := j.mode == "loot" && goal == j.target && j.search.steps(goal) > 0 && j.search.steps(goal) <= m.Speed
 	soft := m.Equipment.Cap == 0 && len(d.w.BallDangerSoft) > 0
 	choose := func(avoidSoft bool) endpoint {
 		s.build(n, m, min(m.Speed, localRadius), false, avoidSoft, d.trailPenalty(m))
@@ -296,6 +314,10 @@ func (d *dispatch) gradient(j *job, index int) []game.Point {
 		} else {
 			best = choose(true) // Restore the parents belonging to the safe route.
 		}
+	}
+	if immediateLoot && (!best.valid || best.facing != "" || best.end != goal) {
+		// Preserve the assignment even when every route to it crosses soft fog.
+		return j.search.path(goal, m.Speed)
 	}
 	if !best.valid {
 		return nil
@@ -420,7 +442,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 			}
 			cost := distance(id, q)
 			improves := cost < originCost
-			if !escaping && cautious && fog && !improves && !d.w.Hazard(m.Position, m.Equipment.Cap) {
+			if !escaping && cautious && fog && !improves && !d.w.Hazard(m.Position, m.Equipment.Cap) && !d.w.UnsafeStop(m.Position) {
 				continue
 			}
 			tier := 0
@@ -433,6 +455,9 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 				tier = 0
 			}
 			score := cost*4 + int64(4*(s.trailCost[parent]+trailEntry(d.w, q, n.cellKind[id], penalty)))
+			if j.route != nil && j.route.loopSectors[sector(q)] > d.w.TurnNo {
+				score += 180
+			}
 			// Compare prefixes over the same movement horizon: deferring steps
 			// is itself exposure when no cleared alternative exists.
 			horizon := m.Speed

@@ -60,20 +60,17 @@ func Replay(ctx context.Context, in io.Reader, out io.Writer, p game.Planner, cf
 			}
 			if s.RoundID == t.World.RoundID && s.TurnNo <= t.World.TurnNo {
 				if s.TurnNo == t.World.TurnNo {
-					t.Update(s, received.Add(sched.offset), t.World.RoundEndAt, cfg)
+					t.UpdateTimed(s, received.Add(sched.offset), t.World.RoundEndAt, cfg, rtt)
 				}
 				return nil
 			}
 			if err := flush(); err != nil {
 				return err
 			}
-			if s.RoundID != t.World.RoundID && e.Debug != nil {
-				t.World.Confirmed, t.ExitHint, t.World.Size = e.Debug.Confirmed, nil, s.Size
-				if e.Debug.Estimate.Valid {
-					t.ExitHint = &e.Debug.Estimate.Center
-				}
+			if s.RoundID != t.World.RoundID && e.Debug != nil && e.Debug.ExitRoundID == s.RoundID {
+				t.SeedExit(s.RoundID, s.MapSize(), e.Debug.Confirmed)
 			}
-			t.Update(s, received.Add(sched.offset), sched.end, cfg)
+			t.UpdateTimed(s, received.Add(sched.offset), sched.end, cfg, rtt)
 			latency, pending = rtt, true
 		case "move":
 			var cmd api.MoveReq

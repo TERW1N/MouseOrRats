@@ -22,7 +22,7 @@ import (
 func TestNativeExitOnRepeatedArenaInRunAndReplay(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	s := game.Snapshot{RoundID: "repeat", TurnNo: 1, NextTurnIn: .01, Size: &[2]int{11, 11}}
+	s := game.Snapshot{RoundID: "repeat", TurnNo: 1, NextTurnIn: .23, Size: &[2]int{11, 11}}
 	late, next := s, s
 	late.EvacuationCells, next.TurnNo = []game.Point{{3, 4}}, 2
 	f := &fixtureAPI{t: t, cancel: cancel, stopAfter: 2, arenas: []game.Snapshot{s, late, next}}
@@ -98,7 +98,7 @@ func TestLogsBeforeDecisionOrAfterMoveOnce(t *testing.T) {
 		before, timeout bool
 	}{
 		{"before", 1.7, 0, true, false}, {"timeout still posts once", 1.7, 0, true, true},
-		{"planner and RTT reserve", 1.0, 0, false, false}, {"POST quota first", 1.7, time.Second, false, false},
+		{"planner and RTT reserve", .55, 0, false, false}, {"POST quota first", 1.43, time.Second, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -125,6 +125,7 @@ func TestEarlyLogsForDamageLossAndTeleport(t *testing.T) {
 		want bool
 	}{
 		{prev, false}, {game.Snapshot{RoundID: "new"}, false}, {game.Snapshot{RoundID: "r"}, true},
+		{game.Snapshot{RoundID: "r", Mice: prev.Mice, TrapEvents: []game.TrapEvent{{Type: "teleport"}}}, true},
 		{game.Snapshot{RoundID: "r", Mice: []game.Mouse{{ID: "m", HP: 99}}}, true},
 		{game.Snapshot{RoundID: "r", Mice: prev.Mice, Moves: []game.MoveResult{{Reason: "teleport"}}}, true},
 	} {

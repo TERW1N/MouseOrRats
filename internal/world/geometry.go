@@ -137,41 +137,33 @@ func (t *Tracker) markSpawn(p game.Point, group int) {
 	w.SetCell(p, game.Cell{Kind: game.Spawn, LastSeenTurn: w.TurnNo, SpawnGroup: group})
 }
 
-// New cohorts are observed together. A protected or laden mid-trip mouse
-// is not a spawn observation. Fill the visible gaps inside a compact room.
-func (t *Tracker) startRoom() {
-	w := &t.World
-	var positions []game.Point
-	for _, m := range w.Mice {
-		if m.ImmunityTurns == 0 && m.Pocket == (game.Pocket{}) && m.Equipment == (game.Equipment{}) {
-			positions = append(positions, m.Position)
-		}
+// Perimeter evidence uses the native dimensions, independent of exit estimates.
+func (t *Tracker) onRim(p game.Point) bool {
+	size := t.World.MapSize()
+	if size == [2]int{} || !t.World.InBounds(p) {
+		return false
 	}
-	if len(positions) == 0 {
+	r := max(0, min(size[0], size[1])/2-25)
+	d := p.Sub(game.Point{size[0] / 2, size[1] / 2})
+	return d[0]*d[0]+d[1]*d[1] >= r*r
+}
+
+// A direct server report also identifies a room on legacy arenas without size.
+func (t *Tracker) observeSpawn(p game.Point) {
+	if t.World.MapSize() != [2]int{} && !t.onRim(p) {
 		return
 	}
-	lo, hi := positions[0], positions[0]
-	for _, p := range positions {
-		for a := range 2 {
-			lo[a] = min(lo[a], p[a])
-			hi[a] = max(hi[a], p[a])
+	i := t.siteFor(p)
+	t.markSpawn(p, t.sites[i].group)
+}
+
+func (t *Tracker) startRoom(mice []game.Mouse, first bool) {
+	for _, m := range mice {
+		if m.ImmunityTurns > 0 || m.HP <= 0 || !t.onRim(m.Position) {
+			continue
 		}
-	}
-	if hi[0]-lo[0] > 6 || hi[1]-lo[1] > 6 {
-		return
-	}
-	anchor := game.Point{lo[0] + (hi[0]-lo[0]+1)/2, lo[1] + (hi[1]-lo[1])/2}
-	i := t.siteFor(anchor)
-	site := &t.sites[i]
-	for _, p := range positions {
-		t.markSpawn(p, site.group)
-	}
-	for x := lo[0]; x <= hi[0]; x++ {
-		for y := lo[1]; y <= hi[1]; y++ {
-			p := game.Point{x, y}
-			if w.Grid[p].Kind == game.Floor {
-				t.markSpawn(p, site.group)
-			}
+		if first || m.HP == 100 && m.Pocket == (game.Pocket{}) && m.Equipment == (game.Equipment{}) {
+			t.observeSpawn(m.Position)
 		}
 	}
 }
