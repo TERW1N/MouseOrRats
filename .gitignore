@@ -1,7 +1,9 @@
 .env
 .env.*
-*.jsonl
-logs/
+/logs/bot.console.log
+/logs/bot.last-good.json
+/logs/.bot-switch/
+/logs/.*.tmp
 replays/
 bin/
 /bot

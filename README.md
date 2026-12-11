@@ -35,16 +35,20 @@
 
 ### Срез живой телеметрии
 
-Снимок `logs/live_summary.json` от **11.12.2026, 23:26:53 МСК**, раунд `18521-02c86e`, ход **775**. Сводка обновляется примерно каждые пять ходов и при штатном завершении. Во время паузы на диске может лежать последний срез предыдущего раунда.
+**11 декабря 2026, V1.2.1.** Завершился раунд `18521-02c86e`. Основной JSONL содержит **824 уникальных хода подряд, 76–899**. Первый фрагмент добавляет ходы 1–48. Всего записано 872 уникальных хода, между фрагментами пропущены 49–75. Последнее наблюдение — ход 899. Карта 823×823, центр `[411,411]`. [Основной JSONL](logs/18521-02c86e_20261211T200925.088423000Z.jsonl) · [Первый фрагмент](logs/18521-02c86e_20261211T200731.984044000Z.jsonl)
 
-| Что наблюдаем | Значения снимка |
-|---|---|
-| Отряд и позиция | `activeMice=1`, `trips=4`, `bestMousePos=[220,545]`, `minDistToCenter=233.3` клетки по прямой |
-| Карта | `knownCells=15568`, `knownTraps=65`, `confirmedExits=0`. В записи арены этого раунда `size=[823,823]` |
-| Доставка | `coinsCarried=2`, `coinsDelivered=0`, `pendingDisappearances=0` |
-| События `damageEvents` | `ball=18`, `hatch=36`, `teleport=32`, `enemy=10`. Телепорт учитывается как срабатывание даже при сохранении HP |
-| Потери `lossEvents` | `ball=6`, `hatch=11`, `enemy=2`, `spawn=0`, `recall=0` |
-| Здоровье клиента | `rttP95Ms=21.1605`, `n429=0`, `invalidMoves=0`, `unknownKeys=[]` |
+| Показатель | `18521-02c86e` · итог по записи | `18522-7a4240` · срез на ходе **295** |
+|---|---|---|
+| Походы и мыши | 5 походов, 4 завершены. На ходу 899 в строю 1 мышь | Поход 4, в строю 2 |
+| До центра по прямой (`minDistToCenter`) | Минимум **203,1** клетки на ходу 316 в `[591,505]` | 368 клеток в `[410,779]` |
+| Монеты у живых мышей (`coinsCarried`) | Пик отряда **11** на ходах 509–518, у одной мыши до 7. На ходу 899 у отряда 2 | 0 |
+| Клетки выхода и доставка | 0 подтверждённых клеток, **0 эвакуаций, 0 сданных монет** (`DeliveredCoins`) | 0 подтверждённых клеток, сдано 0 монет |
+| Потери от шара / люка / врага | **9 / 13 / 2** по уникальным событиям `(time, message)`, включая одну смерть до хода 76 | 7 / 7 / 4 |
+| `n429` / `invalidMoves` / `unknownKeys` | `0` / `0` / `[]` | `0` / `0` / `[]` |
+
+**Что помешало доставке в `18521-02c86e`.** Отряд собирал монеты, но терял курьеров по пути к центру. На люки и шары пришлись 22 из 24 смертей. На ходах 519 и 526 две мыши погибли в люках, у каждой в мешке осталось по 7 монет. В четырёх окнах респавна сервер вернул 20 предупреждений о пустой команде. Во всех этих кадрах живых мышей было 0. Счётчик `invalidMoves` учитывает `moves[].reason="invalid"`.
+
+Срез второго раунда записан в **23:37:23 МСК**. К этому ходу отряд знал 11 610 клеток и 26 ловушек, RTT p95 составлял 20,42 мс. Бот обновляет сводку примерно каждые пять ходов и при штатном завершении. При разборе сверяйте `roundId` и `turnNo`. [Сводка текущего раунда](logs/live_summary.json)
 
 **Живая приёмка остаётся открытой.** Нужны два последовательных законченных серверных раунда с `DeliveredCoins > 0` в каждом. В live-сводке этому соответствует `coinsDelivered`. `coinsCarried` показывает груз живых мышей, `confirmedExits` — число подтверждённых клеток. При смене процесса накопительные счётчики начинаются заново. Для приёмки сохраняйте полные `roundId`, ходы и подтверждения доставки из всех фрагментов каждого раунда. [Посмотреть свежую сводку](#monitor) · [Проверить раунд по JSONL](#round-log)
 
@@ -144,7 +148,7 @@ python3 tools/live_viewer.py 8765
 )
 ```
 
-**Офлайн.** Выполните `open /Users/terwin/Documents/DatsGame/tools/viewer.html`. Нажмите **Открыть JSONL** или перетащите один файл на карту. Нужна хотя бы одна успешная запись `kind="arena"`. При нескольких фрагментах одного раунда сверяйте имя файла и `turnNo`. Офлайн-файл начинает с первого кадра и показывает общие карту, таймлайн и правую панель. Нижняя live-панель появляется через Python-сервер.
+**Офлайн.** В копии репозитория откройте `tools/viewer.html` в браузере (на боевом Mac — `open /Users/terwin/Documents/DatsGame/tools/viewer.html`). Нажмите **Открыть JSONL** или перетащите на карту один из сохранённых в GitHub файлов `logs/*.jsonl`. Нужна хотя бы одна успешная запись `kind="arena"`. При нескольких фрагментах одного раунда сверяйте имя файла и `turnNo`. Офлайн-файл начинает с первого кадра и показывает общие карту, таймлайн и правую панель. Нижняя live-панель появляется через Python-сервер.
 
 ### Управление и показания
 
@@ -462,7 +466,7 @@ for url in https://games.datsteam.dev http://games.datsteam.dev; do
 done
 ```
 
-**Первый запуск из чистой копии.** Каталоги `bin/` и `logs/` локальные. Команде нужен настроенный `DATS_TOKEN`. При переносе между машинами сначала остановите клиента на старом хосте. После успешного полного гейта в новой копии установите оба кандидата и выполните `dats_bot start` с нужным адресом. Блок проверяет отсутствие ранее установленных бинарников. На рабочей машине используйте `deploy`. Резервные бинарники берут из проверенного предыдущего релиза для той же платформы.
+**Первый запуск из чистой копии.** В `logs/` уже лежат опубликованные записи. Бинарники в `bin/` собираются локально. Команде нужен настроенный `DATS_TOKEN`. При переносе между машинами сначала остановите клиента на старом хосте. После успешного полного гейта в новой копии установите оба кандидата и выполните `dats_bot start` с нужным адресом. Блок проверяет отсутствие ранее установленных бинарников. На рабочей машине используйте `deploy`. Резервные бинарники берут из проверенного предыдущего релиза для той же платформы.
 
 ```bash
 (
@@ -540,7 +544,27 @@ PROMPT
 
 ### Git после проверки оператором
 
-Удалённый репозиторий — `https://github.com/TERW1N/MouseOrRats.git`, ветка `main`. Следующий пример выпускает **только README**. Для других релизов используется явный список проверенных путей. `git add .` и `git add -A` для этого процесса не нужны.
+С каждой проверенной вехой отправляйте в `main` живые журналы `logs/*.jsonl` и `logs/live_summary.json`. Команда может открыть журнал нужного коммита в `tools/viewer.html`, а по сводке сверить раунд и ход. Коммит фиксирует момент записи, пока бот продолжает играть. [Репозиторий на GitHub](https://github.com/TERW1N/MouseOrRats) · [Офлайн-просмотр](#viewer)
+
+В Git запрещены `.env`, `.env.*` (включая `.env.openai`), `bin/` и `known_exit.json` на любой глубине. Каждый лог перед пушем должен быть **меньше 50 МБ (50 000 000 байт)** и пройти проверку на секреты. Определите проверку в Bash один раз и выполните следующие блоки в том же терминале. Она читает версию файлов из Git и выводит только причину отказа.
+
+```bash
+protected_paths=(':(glob)**/.env' ':(glob)**/.env.*' ':(glob)**/bin/**' ':(glob)**/known_exit.json')
+check_log_tree() (
+  set -eo pipefail
+  git ls-tree -lr "$1" -- logs/ | awk '
+    $1 !~ /^100(644|755)$/ || $4 >= 50000000 {bad=1}
+    END {if (bad) {print "Проверьте тип и размер файлов в logs/" > "/dev/stderr"; exit 1}}'
+  if git grep -aEiq 'X-Auth-Token|sk-|DATS_TOKEN|OPENAI_API_KEY' "$1" -- logs/; then
+    echo "В логах найден маркер секрета" >&2
+    exit 1
+  else
+    [[ $? -eq 1 ]]
+  fi
+)
+```
+
+Для вехи с логами и документацией подготовьте локальный коммит. Сверьте список в `git status --short`. Для следующих раундов измените идентификатор в сообщении коммита.
 
 ```bash
 (
@@ -548,23 +572,24 @@ PROMPT
   cd /Users/terwin/Documents/DatsGame
   git status --short --branch
   [[ $(git branch --show-current) == main ]]
-  protected=$(git ls-files -- .env .env.openai '.env.*' logs/ bin/)
-  [[ -z $protected ]] || { echo "В индексе есть служебные файлы" >&2; exit 1; }
   git diff --cached --quiet || { echo "В индексе уже есть изменения" >&2; exit 1; }
-  git check-ignore -q -- .env
-  git check-ignore -q -- .env.openai
-  git check-ignore -q -- logs/live_summary.json
-  git check-ignore -q -- bin/bot
-  git diff --check -- README.md
-  git add -- README.md
-  [[ $(git diff --cached --name-only) == README.md ]]
+  for path in .env .env.openai bin/bot known_exit.json logs/known_exit.json; do
+    git check-ignore --no-index -q -- "$path"
+  done
+  git add -- .gitignore README.md AGENTS.md logs/
+  git status --short
+  protected=$(git ls-files -- "${protected_paths[@]}")
+  [[ -z $protected ]] || { echo "В индексе есть защищённый путь" >&2; exit 1; }
+  git ls-files --error-unmatch -- logs/live_summary.json >/dev/null
+  tree=$(git write-tree)
+  check_log_tree "$tree"
   git diff --cached --check
-  git commit -m 'docs: добавить операторский регламент DatsEscape'
+  git commit -m 'Add live round logs (through 18521-02c86e) and update docs/README'
   git status --short --branch
 )
 ```
 
-Перед отправкой проверьте адрес назначения и **все** ожидающие отправки коммиты. Блок покажет их список и состав файлов, проверит отсутствие защищённых путей в публикуемой истории и выполнит пробную отправку. При расхождении истории остановитесь для разбора.
+Перед отправкой сверьте адрес назначения и **все** исходящие коммиты. Блок проверяет защищённые пути и содержимое логов в отправляемой истории, затем выполняет пробную отправку.
 
 ```bash
 (
@@ -572,7 +597,7 @@ PROMPT
   cd /Users/terwin/Documents/DatsGame
   [[ $(git branch --show-current) == main ]]
   git status --short --branch
-  indexed=$(git ls-files -- .env .env.openai '.env.*' logs/ bin/)
+  indexed=$(git ls-files -- "${protected_paths[@]}")
   [[ -z $indexed ]] || { echo "В индексе есть служебные файлы" >&2; exit 1; }
   remote=$(git remote get-url --push --all origin)
   case "$remote" in
@@ -582,8 +607,10 @@ PROMPT
   git fetch --no-tags origin main
   git merge-base --is-ancestor FETCH_HEAD HEAD
   git log --oneline --stat FETCH_HEAD..HEAD
-  protected=$(git log --format= --name-only FETCH_HEAD..HEAD -- .env .env.openai '.env.*' logs/ bin/)
+  protected=$(git log -m --format= --name-only FETCH_HEAD..HEAD -- "${protected_paths[@]}")
   [[ -z $protected ]] || { echo "Защищённый путь в отправляемых коммитах" >&2; exit 1; }
+  commits=$(git rev-list FETCH_HEAD..HEAD)
+  for rev in $commits; do check_log_tree "$rev"; done
   git diff --check FETCH_HEAD..HEAD
   git push --dry-run origin HEAD:refs/heads/main
 )
@@ -593,7 +620,7 @@ PROMPT
 
 ```bash
 cd /Users/terwin/Documents/DatsGame
-git push origin HEAD:refs/heads/main
+git push origin main
 ```
 
 <a id="repo"></a>
@@ -605,7 +632,7 @@ git push origin HEAD:refs/heads/main
 | [cmd/bot](cmd/bot), [internal/runner](internal/runner) | Флаги `-mode run/replay`, `-base-url`, `-config`, `-record-dir`, `-replay-file`. Расписание раунда, порядок обменов, перечитывание конфига, восстановление выхода, запись краткой сводки. |
 | [internal/api](internal/api), [internal/game](internal/game), [internal/rules](internal/rules) | Протокол, DTO, лимитер и обнаружение новых полей, игровые типы, проверка команд до отправки. |
 | [internal/world](internal/world), [internal/strategy](internal/strategy) | Память карты, выходов, событий и угроз. Волна навигации, разведка, подбор груза и выбор безопасного префикса маршрута. |
-| [internal/record](internal/record), `logs/` | Формат `*.jsonl` и локальные записи `rounds`, `arena`, `move`, `logs`, `tick_summary`. `logs/live_summary.json` ограничен 2000 байтами. `logs/known_exit.json` хранит ранее подтверждённые клетки с проверкой сервера и размера карты. |
+| [internal/record](internal/record), [logs/](logs/) | В GitHub сохраняются `logs/*.jsonl` с записями `rounds`, `arena`, `move`, `logs`, `tick_summary` для разбора в Viewer и [сводка](logs/live_summary.json) до 2000 байт. Кеш выхода `logs/known_exit.json`, консольный лог и резервная копия конфига остаются на машине оператора. |
 | [cmd/sim](cmd/sim), [internal/sim](internal/sim) | Симулятор, генератор карт, соперники, турнирная таблица, калибровка `live`. В `internal/sim/v11/` заморожен стек контроля для A/B. |
 | [configs/bot.json](configs/bot.json), `bin/` | Рабочие параметры. Бинарники `bot` и `sim`, кандидаты `*.new` и сохранённые версии живут локально. |
 | [tools/live_viewer.py](tools/live_viewer.py), [tools/viewer.html](tools/viewer.html) | Сервер на loopback, управление live-потоком, декодер и Canvas-карта для live и офлайн. |
