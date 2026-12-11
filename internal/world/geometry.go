@@ -171,12 +171,14 @@ func (t *Tracker) observeSpawn(p game.Point) {
 	t.markSpawn(p, t.sites[i].group)
 }
 
+// Bind a room using the position at the event. Callers decide separately
+// whether the mouse is still in that room in the current arena.
 func (t *Tracker) confirmRoom(id string, p game.Point) {
 	w := &t.World
 	if !w.InBounds(p) {
 		return
 	}
-	if group := w.MouseSpawnGroup[id]; group != 0 {
+	if group := w.MouseSpawnGroup[id]; group != 0 && w.MouseSpawnStart[id].Dist(p) <= 12 && w.Grid[p].Kind != game.Spawn {
 		t.markSpawn(p, group)
 	} else {
 		t.observeSpawn(p)
@@ -188,41 +190,56 @@ func (t *Tracker) confirmRoom(id string, p game.Point) {
 	if _, known := w.MouseSpawnStart[id]; !known {
 		w.MouseSpawnStart[id], w.MouseSpawnGroup[id] = p, cell.SpawnGroup
 	}
-	// A delayed damage/respawn line still describes the historical cell.
-	if w.MouseSpawn[id] != game.SpawnOutside {
-		w.MouseSpawn[id] = game.SpawnInside
-		for _, m := range w.Mice {
-			if m.ID == id && (m.ImmunityTurns > 0 || m.Position.Dist(w.MouseSpawnStart[id]) > 12) {
-				w.MouseSpawn[id] = game.SpawnOutside
-			}
-		}
-	}
 }
 
-func (t *Tracker) updateMouseSpawn(prev, s game.Snapshot) {
+func freshMouse(m game.Mouse) bool {
+	return m.HP == 100 && m.ImmunityTurns == 0 && m.Pocket == (game.Pocket{}) && m.Equipment == (game.Equipment{})
+}
+
+func (t *Tracker) leftRoom(id string) {
+	life := t.mouseLife[id]
+	life.exited = true
+	t.mouseLife[id] = life
+	t.World.MouseSpawn[id] = game.SpawnOutside
+}
+
+func (t *Tracker) updateMouseSpawn(index int) {
 	w := &t.World
-	for _, m := range s.Mice {
-		if m.HP <= 0 || w.MouseSpawn[m.ID] == game.SpawnOutside {
+	frame := &t.arenaTimes[index]
+	for _, m := range frame.mice {
+		if m.HP <= 0 {
 			continue
+		}
+		if index > 0 && frame.turn != t.tripStartTurn && freshMouse(m) &&
+			!slices.ContainsFunc(t.arenaTimes[index-1].mice, func(old game.Mouse) bool { return old.ID == m.ID && old.HP > 0 }) {
+			delete(w.MouseSpawn, m.ID)
+			delete(w.MouseSpawnStart, m.ID)
+			delete(w.MouseSpawnGroup, m.ID)
+			t.mouseLife[m.ID] = spawnLife{startTurn: frame.turn}
 		}
 		start, started := w.MouseSpawnStart[m.ID]
 		if m.ImmunityTurns > 0 || started && m.Position.Dist(start) > 12 {
-			w.MouseSpawn[m.ID] = game.SpawnOutside
+			t.leftRoom(m.ID)
 			continue
 		}
-		_, seen := w.MouseSpawn[m.ID]
-		if seen && s.TurnNo != 1 {
+		if state, seen := w.MouseSpawn[m.ID]; seen && (frame.turn != 1 || state == game.SpawnOutside) {
 			continue
 		}
 		rim := t.onRim(m.Position)
 		maze := m.HP < 100 || m.Pocket != (game.Pocket{}) || m.Equipment != (game.Equipment{})
 		switch {
-		case rim && (s.TurnNo == 1 || prev.RoundID == s.RoundID && !maze):
+		case rim && (frame.turn == 1 || index > 0 && !maze):
 			t.confirmRoom(m.ID, m.Position)
-		case s.TurnNo > 1 && (maze || s.MapSize() != [2]int{} && !rim):
+			w.MouseSpawn[m.ID] = game.SpawnInside
+		case frame.turn > 1 && (maze || w.MapSize() != [2]int{} && !rim):
 			w.MouseSpawn[m.ID] = game.SpawnOutside
 		default:
 			w.MouseSpawn[m.ID] = game.SpawnUnknown
+		}
+	}
+	for _, id := range frame.denied {
+		if frame.turn > max(t.tripStartTurn, t.mouseLife[id].startTurn) {
+			t.leftRoom(id)
 		}
 	}
 }

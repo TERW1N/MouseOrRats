@@ -300,7 +300,7 @@ func (d *dispatch) bypassWaypoint(m game.Mouse) (game.Point, bool) {
 		}
 		cost := int64(left) + int64(steps*floorCost)
 		if n.cellKind[i] == game.Unknown {
-			cost += fogCost - floorCost
+			cost += int64(n.baseCost(i) - floorCost)
 		}
 		if cost < best || cost == best && left < remaining {
 			best, remaining, goal = cost, left, q
@@ -509,7 +509,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 				score += int64(contacts * 90)
 			}
 			if fog {
-				if n.entryCost(id) >= pinchUnknownCost {
+				if n.baseCost(id) == pinchUnknownCost {
 					score += 4 * (pinchUnknownCost - fogCost)
 				}
 				score += 5 + 4*int64(penalty)

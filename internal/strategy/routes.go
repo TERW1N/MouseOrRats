@@ -292,7 +292,7 @@ func (d *dispatch) escapeWaypoint(j *job) (game.Point, bool) {
 	if r.hasEscapeGoal {
 		id := d.nav.index(r.escapeGoal)
 		steps := s.steps(r.escapeGoal)
-		if id >= 0 && d.nav.cost[id] != 0 && d.nav.cost[id] != pinchUnknownCost {
+		if id >= 0 && d.nav.cost[id] != 0 && d.nav.baseCost(id) != pinchUnknownCost {
 			if steps <= 0 || !d.free(m, r.escapeGoal) ||
 				r.escapeMeasuredTurn != d.w.TurnNo && steps >= r.escapeSteps {
 				r.endEscape()
@@ -311,7 +311,7 @@ func (d *dispatch) escapeWaypoint(j *job) (game.Point, bool) {
 		q := s.point(int(slot))
 		steps := int(s.localDist[slot])
 		id := d.nav.index(q)
-		if steps < m.Speed || !d.free(m, q) || d.nav.cost[id] == 0 || d.nav.cost[id] == pinchUnknownCost {
+		if steps < m.Speed || !d.free(m, q) || d.nav.cost[id] == 0 || d.nav.baseCost(id) == pinchUnknownCost {
 			continue
 		}
 		fog := d.nav.cellKind[id] == game.Unknown
@@ -371,7 +371,7 @@ func (n *FlatNav) frontier(i int) bool {
 	}
 	for _, offset := range [...]int{-n.stride, 1, n.stride, -1} {
 		j := i + offset
-		if n.cellKind[j] == game.Unknown && n.cost[j] == fogCost {
+		if n.cellKind[j] == game.Unknown && n.baseCost(j) == fogCost && !n.activeTraps[n.point(j)] {
 			return true
 		}
 	}

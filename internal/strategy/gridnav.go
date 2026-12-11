@@ -10,10 +10,10 @@ import (
 const (
 	floorCost              = 10
 	fogCost                = 13
-	pinchUnknownCost       = 180
+	pinchUnknownCost       = 650
 	trapPenalty            = 300
 	localRadius            = 25
-	bucketCount            = 512
+	bucketCount            = 1024 // Power of two, strictly greater than the largest edge (650 + 300).
 	spawnFlag              = 1 << 15
 	unreachable      int32 = math.MaxInt32
 )
@@ -284,7 +284,7 @@ func (n *FlatNav) sync(w *game.World, cfg game.Config) {
 			for _, off := range [...]int{0, -n.stride, 1, n.stride, -1, -n.stride - 1, -n.stride + 1, n.stride - 1, n.stride + 1} {
 				j := i + off
 				n.fogRefresh = append(n.fogRefresh, j)
-				if n.cellKind[j] == game.Unknown && n.cost[j]%trapPenalty == pinchUnknownCost {
+				if n.cellKind[j] == game.Unknown && n.baseCost(j) == pinchUnknownCost {
 					var old [6]int
 					if count := n.fogComponent(j, &old); count > 0 {
 						n.fogRefresh = append(n.fogRefresh, old[:count]...)
@@ -399,7 +399,7 @@ func (n *FlatNav) refreshFog(i int) {
 		cost = pinchUnknownCost
 	}
 	for _, j := range cells[:count] {
-		n.cost[j] = cost + n.cost[j]/trapPenalty*trapPenalty
+		n.cost[j] += cost - n.baseCost(j)
 	}
 }
 
@@ -434,6 +434,14 @@ func (n *FlatNav) sources(w *game.World) {
 }
 
 func (n *FlatNav) entryCost(i int) int32 { return n.cost[i] &^ spawnFlag }
+
+func (n *FlatNav) baseCost(i int) int32 {
+	cost := n.entryCost(i)
+	if cost >= trapPenalty && n.activeTraps[n.point(i)] {
+		cost -= trapPenalty
+	}
+	return cost
+}
 
 // All reverse edges leaving i charge the same forward entry cost, cost[i].
 // Schedule its offer to all predecessors at dist[i]+cost[i]. Dial extracts

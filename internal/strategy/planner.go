@@ -90,7 +90,7 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 			(state == game.SpawnInside || state == game.SpawnUnknown && w.Grid[m.Position].Kind == game.Spawn)}
 		if r := j.route; r.hasEscapeGoal {
 			id := p.nav.index(r.escapeGoal)
-			if id < 0 || p.nav.cost[id] == 0 || p.nav.cost[id] == pinchUnknownCost {
+			if id < 0 || p.nav.cost[id] == 0 || p.nav.baseCost(id) == pinchUnknownCost {
 				r.hasEscapeGoal = false
 			}
 		}

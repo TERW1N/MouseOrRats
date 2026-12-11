@@ -66,7 +66,7 @@ func TestPinchWallChangesAndGeometricExclusions(t *testing.T) {
 		wall(q.Add(p{0, 1}), game.Wall)
 	}
 	n.sync(w, cfg)
-	if cost(in) != 180 {
+	if cost(in) != 650 {
 		t.Fatal("full rebuild", cost(in))
 	}
 	for _, q := range []p{{78, 75}, {77, 74}, {125, 75}, {112, 110}, {143, 75}} {

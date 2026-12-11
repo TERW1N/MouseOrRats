@@ -4,6 +4,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,14 +19,28 @@ type pendingEvac struct {
 	needsLog    bool
 	since       time.Time
 	coins, trip int
+	turn        int // Last frame in which this mouse was alive.
 }
 type tripScore struct{ points, losses int }
 type arenaTime struct {
-	turn     int
-	at       time.Time
-	rtt      time.Duration
-	mice     []game.Mouse
-	accepted game.Command // Command executed between the preceding frame and this one.
+	turn                 int
+	at                   time.Time
+	rtt                  time.Duration
+	mice                 []game.Mouse
+	accepted             game.Command // Command executed between the preceding frame and this one.
+	denied               []string     // Room entry refusals attributable to that command.
+	losses, evacs, coins int          // Resolved outcomes of mice last alive in this arena.
+}
+
+type spawnLife struct {
+	startTurn int // An individual can reappear while its teammates are still alive.
+	exited    bool
+}
+
+type spawnLog struct {
+	msg   string
+	when  time.Time
+	birth bool
 }
 
 type mouseTurn struct {
@@ -40,7 +55,11 @@ type Tracker struct {
 	trapStops            map[mouseTurn]game.Point
 	blockedSteps         map[mouseTurn]game.Point
 	pendingEvacLogs      map[string]int // Arena in which this mouse was still present.
-	earlySpawnLogs       []api.LogMessage
+	pendingSpawnLogs     []spawnLog
+	mouseLife            map[string]spawnLife
+	tripStartTurn        int
+	tripStartAt          time.Time
+	segmentStart         int // First arena after the most recent polling gap.
 	World                game.World
 	ExitHint             *game.Point
 	inheritedExit        bool
@@ -97,6 +116,7 @@ func (t *Tracker) reset(s game.Snapshot, cfg game.Config) {
 			OwnSafe: make(map[game.Point]bool), EnemySafe: make(map[game.Point]bool), Visits: make(map[game.Point]int), TurnDuration: time.Duration(cfg.TurnSeconds * float64(time.Second))},
 		trapStops: make(map[mouseTurn]game.Point), blockedSteps: make(map[mouseTurn]game.Point),
 		pendingEvacLogs: make(map[string]int), firstTurn: s.TurnNo, seenLogs: make(map[api.LogMessage]bool),
+		mouseLife: make(map[string]spawnLife),
 	}
 	for _, p := range confirmed {
 		t.World.SetCell(p, game.Cell{Kind: game.ExitConfirmed, LastSeenTurn: -1})
@@ -179,10 +199,14 @@ func (t *Tracker) UpdateTimed(s game.Snapshot, now, end time.Time, cfg game.Conf
 	s.Mice = slices.Clone(s.Mice)
 	s.Enemy = slices.Clone(s.Enemy)
 	w.Snapshot, w.ObservedAt = s, now
-	if prev.TurnNo+1 != s.TurnNo || !at.Before(now) {
+	if !at.Before(now) {
 		t.arenaTimes = t.arenaTimes[:0]
+		t.segmentStart = 0
+	} else if prev.TurnNo+1 != s.TurnNo {
+		t.segmentStart = len(t.arenaTimes)
 	}
 	t.arenaTimes = append(t.arenaTimes, arenaTime{turn: s.TurnNo, at: now, rtt: rtt, mice: s.Mice, accepted: w.LastAccepted})
+	arena := &t.arenaTimes[len(t.arenaTimes)-1]
 	t.observeBagVisits(prev, s)
 	paths := make(map[string][]game.Point)
 	sent := w.LastAccepted
@@ -196,7 +220,7 @@ func (t *Tracker) UpdateTimed(s game.Snapshot, now, end time.Time, cfg game.Conf
 	for _, m := range s.Moves {
 		path, accepted := paths[m.MouseID]
 		if m.Reason == "spawn" {
-			w.MouseSpawn[m.MouseID] = game.SpawnOutside
+			arena.denied = append(arena.denied, m.MouseID)
 		}
 		t.observeMoveTrap(m, path)
 		if accepted && m.Steps >= 0 && m.Steps <= len(path) {
@@ -292,28 +316,19 @@ func (t *Tracker) UpdateTimed(s game.Snapshot, now, end time.Time, cfg game.Conf
 	// Polling can skip the empty respawn interval. A wholly new cohort still
 	// closes the previous expedition before opening the next one.
 	if t.inTrip && (len(live) == 0 || survivors == 0) {
-		t.finishTrip()
+		t.finishTrip(s.TurnNo)
 	}
 	if !t.inTrip && len(live) > 0 {
-		t.inTrip = true
-		e := &w.Expedition
-		e.Number++
-		e.StartTurn = s.TurnNo
-		e.StartMice = len(live)
-		e.Losses, e.Evacuated, e.DeliveredCoins, e.PendingDisappearances = 0, 0, 0, 0
-		t.tripScores = append(t.tripScores, tripScore{})
+		t.startTrip(s.TurnNo, len(live))
+		logs = logs || prev.RoundID == s.RoundID
 	}
-	t.updateMouseSpawn(prev, s)
-	for _, l := range t.earlySpawnLogs {
-		when, _ := time.Parse(time.RFC3339Nano, l.Time)
-		t.applySpawnLog(l.Message, t.loggedTrapTurn(when))
-	}
-	t.earlySpawnLogs = t.earlySpawnLogs[:0]
+	t.updateMouseSpawn(len(t.arenaTimes) - 1)
+	t.applyPendingSpawnLogs()
 	t.updateEstimate(cfg, boundary)
 	t.refreshCandidates()
 	t.updateScore()
 	updateHazards(w, s.TurnNo-prev.TurnNo)
-	return logs
+	return logs || len(live) > 0 && prev.RoundID == s.RoundID && prev.TurnNo+1 < s.TurnNo
 }
 
 func (t *Tracker) observeBagVisits(prev, s game.Snapshot) {
@@ -410,11 +425,25 @@ func (t *Tracker) updateLoot(s game.Snapshot) {
 		}
 	}
 }
-func (t *Tracker) finishTrip() {
+func (t *Tracker) startTrip(turn, count int) {
+	w := &t.World
+	clear(w.MouseSpawn)
+	clear(w.MouseSpawnGroup)
+	clear(w.MouseSpawnStart)
+	clear(t.mouseLife)
+	t.tripStartTurn, t.tripStartAt, t.inTrip = turn, time.Time{}, true
+	e := &w.Expedition
+	e.Number++
+	e.StartTurn, e.StartMice = turn, count
+	e.Losses, e.Evacuated, e.DeliveredCoins, e.PendingDisappearances = 0, 0, 0, 0
+	t.tripScores = append(t.tripScores, tripScore{})
+}
+
+func (t *Tracker) finishTrip(turn int) {
 	e := &t.World.Expedition
 	t.tripScores[e.Number-1].losses = e.Losses
 	e.Completed++
-	t.tripTurns += max(1, t.World.TurnNo-e.StartTurn)
+	t.tripTurns += max(1, turn-e.StartTurn)
 	e.AverageTurns = float64(t.tripTurns) / float64(e.Completed)
 	t.inTrip = false
 }
@@ -437,13 +466,32 @@ func (t *Tracker) updateScore() {
 	e.NetPer100 = float64(score) * 100 / float64(max(1, t.World.TurnNo-t.firstTurn))
 }
 
-func (t *Tracker) credit(d pendingEvac) {
+func (t *Tracker) recordOutcome(d pendingEvac, loss bool) {
 	e := &t.World.Expedition
-	t.CoinsDelivered += d.coins
-	t.tripScores[d.trip-1].points += 15*d.coins + 1
-	if d.trip == e.Number {
-		e.Evacuated++
-		e.DeliveredCoins += d.coins
+	i := sort.Search(len(t.arenaTimes), func(i int) bool { return t.arenaTimes[i].turn >= d.turn })
+	if i < len(t.arenaTimes) && t.arenaTimes[i].turn == d.turn {
+		f := &t.arenaTimes[i]
+		if loss {
+			f.losses++
+		} else {
+			f.evacs++
+			f.coins += d.coins
+		}
+	}
+	if loss {
+		if d.trip <= e.Completed {
+			t.tripScores[d.trip-1].losses++
+		}
+		if d.trip == e.Number {
+			e.Losses++
+		}
+	} else {
+		t.CoinsDelivered += d.coins
+		t.tripScores[d.trip-1].points += 15*d.coins + 1
+		if d.trip == e.Number {
+			e.Evacuated++
+			e.DeliveredCoins += d.coins
+		}
 	}
 }
 func (t *Tracker) classify(m game.Mouse, prevTurn int, at time.Time, path []game.Point, recent bool) bool {
@@ -461,14 +509,14 @@ func (t *Tracker) classify(m game.Mouse, prevTurn int, at time.Time, path []game
 	id := strings.ToLower(m.ID)
 	evacArena, logged := t.pendingEvacLogs[id]
 	delete(t.pendingEvacLogs, id)
+	d := pendingEvac{mouseID: m.ID, since: at, turn: prevTurn, trip: w.Expedition.Number, coins: m.Pocket.Coins}
 	if recent && w.LastAccepted.Recall && !needsLog || result != nil && (result.Reason == "dead" || result.Reason == "recalled" || result.Action == "recall" ||
 		result.Reason == "trap" && result.Alive != nil && !*result.Alive) {
-		w.Expedition.Losses++
+		t.recordOutcome(d, true)
 		return false
 	}
-	d := pendingEvac{mouseID: m.ID, since: at, trip: w.Expedition.Number, coins: m.Pocket.Coins}
 	if logged && evacArena == prevTurn {
-		t.credit(d)
+		t.recordOutcome(d, false)
 		return true
 	}
 	teleport := result != nil && result.Reason == "teleport" || slices.ContainsFunc(w.TrapEvents, func(e game.TrapEvent) bool {
@@ -494,7 +542,7 @@ func (t *Tracker) classify(m game.Mouse, prevTurn int, at time.Time, path []game
 		d.cell = nil // A warp destination is not an evacuation candidate.
 	}
 	if !d.needsLog && d.cell != nil && w.Grid[pos].Kind == game.ExitConfirmed {
-		t.credit(d)
+		t.recordOutcome(d, false)
 		return true
 	}
 	w.Expedition.PendingDisappearances++
@@ -633,16 +681,7 @@ func (t *Tracker) confirmLogged(p game.Point) {
 func (t *Tracker) finishPending(i int, loss bool) {
 	d := t.pending[i]
 	e := &t.World.Expedition
-	if loss {
-		if d.trip <= e.Completed {
-			t.tripScores[d.trip-1].losses++
-		}
-		if d.trip == e.Number {
-			e.Losses++
-		}
-	} else {
-		t.credit(d)
-	}
+	t.recordOutcome(d, loss)
 	if d.trip == e.Number {
 		e.PendingDisappearances--
 	}
@@ -677,7 +716,7 @@ func (t *Tracker) loggedTrapTurn(when time.Time) int {
 	if when.IsZero() {
 		return -1
 	}
-	for i := len(t.arenaTimes) - 1; i > 0; i-- {
+	for i := len(t.arenaTimes) - 1; i > t.segmentStart; i-- {
 		before, after := t.arenaTimes[i-1], t.arenaTimes[i]
 		if when.After(before.at) {
 			if !when.After(after.at.Add(-after.rtt)) {
@@ -749,24 +788,9 @@ func (t *Tracker) ApplyLogs(logs []api.LogMessage) {
 		teleport := strings.Contains(msg, "teleport") || strings.Contains(msg, "телепорт")
 		pos := firstLogPoint(msg, teleport)
 		fired := t.loggedTrapTurn(when)
-		if strings.Contains(msg, "respawn room") || strings.Contains(msg, "took spawn damage") {
-			if fired < 0 && !when.IsZero() && when.After(t.World.ObservedAt) {
-				t.earlySpawnLogs = append(t.earlySpawnLogs, l)
-			} else {
-				spawnTurn := fired
-				if when.IsZero() && len(t.arenaTimes) >= 2 && strings.Contains(msg, "cannot enter respawn room") && pos != nil {
-					// A legacy line without a timestamp can still corroborate
-					// the exact stop reported in this arena for the same mouse.
-					for _, move := range t.World.Moves {
-						if move.Position != nil && *move.Position == *pos && move.Steps < move.Requested &&
-							strings.HasPrefix(msg, "mouse "+strings.ToLower(move.MouseID)+" ") {
-							spawnTurn = t.World.TurnNo - 1
-							break
-						}
-					}
-				}
-				t.applySpawnLog(l.Message, spawnTurn)
-			}
+		birth := strings.Contains(msg, "respawned") && strings.Contains(msg, "in respawn room")
+		if birth || strings.Contains(msg, "cannot enter respawn room") || strings.Contains(msg, "spawn damage") {
+			t.pendingSpawnLogs = append(t.pendingSpawnLogs, spawnLog{l.Message, when, birth})
 		}
 		words := strings.Fields(msg)
 		if len(words) >= 2 && words[0] == "mouse" {
@@ -816,6 +840,7 @@ func (t *Tracker) ApplyLogs(logs []api.LogMessage) {
 			t.bufferEvacuation(victim, when)
 		}
 	}
+	t.applyPendingSpawnLogs()
 	t.refreshCandidates()
 	t.updateScore()
 }
@@ -823,7 +848,7 @@ func (t *Tracker) ApplyLogs(logs []api.LogMessage) {
 func (t *Tracker) bufferEvacuation(id string, when time.Time) {
 	last := len(t.arenaTimes) - 1
 	earliest := t.World.ObservedAt.Add(-t.arenaTimes[last].rtt)
-	if last > 0 {
+	if last > t.segmentStart {
 		// The event and the still-visible mouse can belong to the same
 		// tick. Only include the previous interval for this same live ID.
 		prev := t.arenaTimes[last-1]
@@ -842,64 +867,231 @@ func (t *Tracker) bufferEvacuation(id string, when time.Time) {
 	}
 }
 
-func (t *Tracker) applySpawnLog(msg string, turn int) {
-	words := strings.Fields(msg)
-	id := ""
-	if len(words) > 1 && strings.EqualFold(words[0], "mouse") {
-		id = words[1]
+func (t *Tracker) applyPendingSpawnLogs() {
+	if len(t.pendingSpawnLogs) == 0 {
+		return
 	}
-	msg = strings.ToLower(msg)
-	blocked := strings.Contains(msg, "cannot enter respawn room")
-	if blocked && id != "" {
-		t.World.MouseSpawn[id] = game.SpawnOutside
+	slices.SortStableFunc(t.pendingSpawnLogs, func(a, b spawnLog) int { return a.when.Compare(b.when) })
+	// The rolling log can be received in either order. Establish the birth
+	// before applying any status changes for a potentially reused UUID.
+	for _, l := range t.pendingSpawnLogs {
+		if l.birth && !l.when.After(t.World.ObservedAt) {
+			t.applyRespawn(l)
+		}
 	}
-	if id != "" && strings.Contains(msg, "took spawn damage") {
-		if p := firstLogPoint(msg, false); p != nil {
-			t.confirmRoom(id, *p)
+	pending := t.pendingSpawnLogs[:0]
+	for _, l := range t.pendingSpawnLogs {
+		if l.when.After(t.World.ObservedAt) || !l.birth && !t.applySpawnLog(l) {
+			pending = append(pending, l)
+		}
+	}
+	t.pendingSpawnLogs = pending
+}
+
+// The first receipt on or after a server timestamp. Unlike trap cooldowns,
+// a squad birth can be attributed to the interval across a polling gap.
+func (t *Tracker) arenaAt(when time.Time) int {
+	return sort.Search(len(t.arenaTimes), func(i int) bool { return !t.arenaTimes[i].at.Before(when) })
+}
+
+func (t *Tracker) applyRespawn(l spawnLog) {
+	if !t.inTrip || l.when.IsZero() || !l.when.After(t.tripStartAt) {
+		return
+	}
+	i := t.arenaAt(l.when)
+	if i == 0 || i == len(t.arenaTimes) {
+		return // No observed lower bound on the birth of this cohort.
+	}
+	f := &t.arenaTimes[i]
+	before := &t.arenaTimes[i-1]
+	if f.turn < t.tripStartTurn || len(f.mice) == 0 {
+		return
+	}
+	if f.turn > before.turn+1 && f.turn > t.tripStartTurn {
+		// Every surviving UUID might be reused. Rebuild only the spawn
+		// observations since birth, including exits seen before this log arrived.
+		count := 0
+		for _, m := range f.mice {
+			if m.HP > 0 {
+				count++
+			}
+		}
+		if count == 0 {
 			return
 		}
-	}
-	if turn < 0 || len(t.arenaTimes) == 0 {
+		t.startTripAfterGap(i, count)
+		for k := i; k < len(t.arenaTimes); k++ {
+			t.updateMouseSpawn(k)
+		}
+	} else if f.turn != t.tripStartTurn && before.turn != t.tripStartTurn {
 		return
 	}
-	i := turn - t.arenaTimes[0].turn
-	if i < 0 || i+1 >= len(t.arenaTimes) {
+	if !t.tripStartAt.IsZero() {
+		return // Another copy of the birth cannot move its clock boundary.
+	}
+	t.tripStartAt = l.when
+	if before.turn == t.tripStartTurn {
+		i--
+	}
+	for _, m := range t.arenaTimes[i].mice {
+		if freshMouse(m) && (t.World.MapSize() == [2]int{} || t.onRim(m.Position)) {
+			t.confirmOccupancy(m.ID, m.Position, i)
+		}
+	}
+}
+
+// A delayed birth may arrive after a delivery or loss from the new trip.
+// Split on the arena where the mouse last lived, even for unresolved outcomes.
+func (t *Tracker) startTripAfterGap(index, count int) {
+	turn := t.arenaTimes[index].turn
+	e := &t.World.Expedition
+	losses, evacs, coins := 0, 0, 0
+	for _, f := range t.arenaTimes[index:] {
+		losses += f.losses
+		evacs += f.evacs
+		coins += f.coins
+	}
+	points := 15*coins + evacs
+	t.tripScores[e.Number-1].points -= points
+	e.Losses -= losses
+	t.finishTrip(turn)
+	t.startTrip(turn, count)
+	t.tripScores[e.Number-1].points = points
+	e.Losses, e.Evacuated, e.DeliveredCoins = losses, evacs, coins
+	for i := range t.pending {
+		if d := &t.pending[i]; d.turn >= turn && d.trip == e.Number-1 {
+			d.trip = e.Number
+			e.PendingDisappearances++
+		}
+	}
+}
+
+func (t *Tracker) confirmOccupancy(id string, p game.Point, index int) {
+	w := &t.World
+	if t.mouseLife[id].startTurn > t.arenaTimes[index].turn ||
+		!slices.ContainsFunc(w.Mice, func(m game.Mouse) bool { return m.ID == id && m.HP > 0 }) {
+		t.observeSpawn(p)
 		return
 	}
-	switch {
-	case blocked:
-		if match := logSteps.FindStringSubmatch(msg); match != nil {
-			steps, stepErr := strconv.Atoi(match[1])
-			requested, countErr := strconv.Atoi(match[2])
-			cmd := t.arenaTimes[i+1].accepted
-			if stepErr != nil || countErr != nil || cmd.RoundID != t.World.RoundID || cmd.TurnNo != turn {
+	t.confirmRoom(id, p)
+	if t.mouseLife[id].exited || w.Grid[p].Kind != game.Spawn {
+		return
+	}
+	for _, f := range t.arenaTimes[index:] {
+		for _, m := range f.mice {
+			if m.ID == id && m.HP > 0 && (m.ImmunityTurns > 0 || m.Position.Dist(p) > 12) {
+				t.leftRoom(id)
 				return
 			}
-			for _, a := range cmd.Mice {
-				if a.ID == id && len(a.Path) == requested && steps < len(a.Path) {
-					if pos := firstLogPoint(msg, false); steps > 0 && pos != nil && *pos != a.Path[steps-1] {
-						return
-					}
-					t.observeSpawn(a.Path[steps])
-					return
+		}
+	}
+	w.MouseSpawn[id] = game.SpawnInside
+}
+
+// Locate an action in the current life. A block needs an exact turn or an
+// authoritative birth timestamp. Damage at birth may fall one action earlier.
+// retry is true when a later birth report could resolve the timestamp.
+func (t *Tracker) spawnEventFrame(id string, turn int, when time.Time, blocked bool) (index int, retry bool) {
+	if !t.inTrip || !when.IsZero() && when.Before(t.tripStartAt) {
+		return -1, false
+	}
+	birth := max(t.tripStartTurn, t.mouseLife[id].startTurn)
+	segment := t.arenaTimes[t.segmentStart]
+	if turn >= birth {
+		return t.segmentStart + turn - segment.turn, false
+	}
+	if when.IsZero() || turn >= 0 && (blocked || turn < birth-1) {
+		return -1, false
+	}
+	i := t.arenaAt(when)
+	if i == len(t.arenaTimes) || t.arenaTimes[i].turn < birth || i == 0 && when.Before(t.arenaTimes[0].at) {
+		return -1, false
+	}
+	if birth > t.tripStartTurn && t.arenaTimes[i].turn == birth && when.Before(t.arenaTimes[i].at) {
+		return -1, false // The squad birth predates this individual return.
+	}
+	if segment.turn > birth && when.Before(segment.at) {
+		return -1, t.segmentStart > 0 && when.After(t.arenaTimes[t.segmentStart-1].at)
+	}
+	if t.tripStartAt.IsZero() {
+		return -1, true
+	}
+	return i, false
+}
+
+// Return false only when a later birth report or arena can resolve the line.
+func (t *Tracker) applySpawnLog(l spawnLog) bool {
+	words := strings.Fields(l.msg)
+	if len(words) < 2 || !strings.EqualFold(words[0], "mouse") {
+		return true
+	}
+	id, msg := words[1], strings.ToLower(l.msg)
+	pos := firstLogPoint(msg, false)
+	blocked := strings.Contains(msg, "cannot enter respawn room")
+	turn := t.loggedTrapTurn(l.when)
+	if blocked && l.when.IsZero() && len(t.arenaTimes)-t.segmentStart >= 2 && pos != nil {
+		// Legacy timestamp-free reports require a matching authoritative stop.
+		for _, m := range t.World.Moves {
+			if m.MouseID == id && m.Position != nil && *m.Position == *pos && m.Steps < m.Requested {
+				turn = t.World.TurnNo - 1
+				break
+			}
+		}
+	}
+	if blocked && turn >= 0 {
+		index := t.segmentStart + turn - t.arenaTimes[t.segmentStart].turn
+		t.observeBlockedRoom(id, msg, pos, turn, t.arenaTimes[index+1].accepted)
+	}
+	index, retry := t.spawnEventFrame(id, turn, l.when, blocked)
+	if index < 0 {
+		return !retry
+	}
+	if blocked {
+		t.leftRoom(id)
+		after := min(index+1, len(t.arenaTimes)-1)
+		if turn < 0 {
+			after = index
+		}
+		t.arenaTimes[after].denied = append(t.arenaTimes[after].denied, id)
+		return true
+	}
+	if strings.Contains(msg, "spawn damage") {
+		if pos == nil {
+			for _, m := range t.arenaTimes[index].mice {
+				if m.ID == id {
+					pos = &m.Position
+					break
 				}
 			}
-		} else if p, ok := t.blockedSteps[mouseTurn{id, turn}]; ok {
-			t.observeSpawn(p)
-		}
-	case strings.Contains(msg, "respawned") && strings.Contains(msg, "in respawn room"):
-		for _, m := range t.arenaTimes[i+1].mice {
-			cohort := id == "" && m.HP == 100 && m.Pocket == (game.Pocket{}) && m.Equipment == (game.Equipment{}) &&
-				(t.World.MapSize() == [2]int{} || t.onRim(m.Position))
-			if (cohort || m.ID == id) && m.ImmunityTurns == 0 && m.HP > 0 {
-				t.confirmRoom(m.ID, m.Position)
+			// With no exact action turn, a coordinate-free line can only
+			// identify stationary occupancy across the uncertain interval.
+			if turn < 0 && (index == 0 || pos == nil || !slices.ContainsFunc(t.arenaTimes[index-1].mice,
+				func(m game.Mouse) bool { return m.ID == id && m.Position == *pos })) {
+				return true
 			}
 		}
-	case strings.Contains(msg, "took spawn damage"):
-		for _, m := range t.arenaTimes[i].mice {
-			if m.ID == id {
-				t.confirmRoom(id, m.Position)
+		if pos != nil {
+			t.confirmOccupancy(id, *pos, index)
+		}
+	}
+	return true
+}
+
+func (t *Tracker) observeBlockedRoom(id, msg string, pos *game.Point, turn int, cmd game.Command) {
+	if match := logSteps.FindStringSubmatch(msg); match != nil {
+		steps, stepErr := strconv.Atoi(match[1])
+		requested, countErr := strconv.Atoi(match[2])
+		if stepErr != nil || countErr != nil || cmd.RoundID != t.World.RoundID || cmd.TurnNo != turn {
+			return
+		}
+		for _, a := range cmd.Mice {
+			if a.ID == id && len(a.Path) == requested && steps < len(a.Path) &&
+				(steps == 0 || pos == nil || *pos == a.Path[steps-1]) {
+				t.observeSpawn(a.Path[steps])
+				return
 			}
 		}
+	} else if p, ok := t.blockedSteps[mouseTurn{id, turn}]; ok {
+		t.observeSpawn(p)
 	}
 }

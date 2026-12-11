@@ -451,7 +451,7 @@ func TestReverseWaveMatchesForwardCosts(t *testing.T) {
 				}
 				v := int32(10)
 				if w.Grid[to].Kind == game.Unknown {
-					v = 13
+					v = fogCost
 				}
 				if _, ok := w.TrapsKnown[to]; ok {
 					v += 300
