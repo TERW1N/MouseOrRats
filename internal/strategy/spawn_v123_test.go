@@ -94,6 +94,22 @@ func TestTwoMiceOnOppositeSidesOfDoor(t *testing.T) {
 	if len(notes) == 0 || len(valid.Mice) != 1 || !slices.Equal(valid.Mice[0].Path, through[:2]) {
 		t.Fatal("unobserved corridor beyond door allowed reentry", valid, notes)
 	}
+	// After a witnessed crossing, traversing fog cannot clear crossed.
+	// Try returning to a different room tile without stepping on the
+	// witnessed exterior tile for a second time.
+	w.SetCell(p{6, 4}, game.Cell{Kind: game.Unknown})
+	w.SetCell(p{6, 3}, game.Cell{Kind: game.Unknown})
+	w.SetCell(p{5, 2}, game.Cell{Kind: game.Unknown})
+	w.SetCell(p{5, 3}, game.Cell{Kind: game.Spawn, SpawnGroup: 1})
+	returnPath := []p{door, outer, {6, 4}, {6, 3}, {5, 3}}
+	valid, notes = cmd(game.MouseAction{ID: b.ID, Path: returnPath})
+	if len(notes) == 0 || len(valid.Mice) != 1 || !slices.Equal(valid.Mice[0].Path, returnPath[:4]) {
+		t.Fatal("lost crossing after unconfirmed tiles", valid, notes)
+	}
+	w.SetCell(p{6, 4}, game.Cell{Kind: game.Wall})
+	w.SetCell(p{6, 3}, game.Cell{Kind: game.Wall})
+	w.SetCell(p{5, 2}, game.Cell{Kind: game.Wall})
+	w.SetCell(p{5, 3}, game.Cell{Kind: game.Wall})
 	w.Mice = []game.Mouse{a, b}
 
 	// The only permitted safe escape for B is through the shared door.
@@ -169,6 +185,7 @@ func Test18522PingPongNeedsTwoPairsWithoutProgress(t *testing.T) {
 		want           bool
 	}{
 		{"ball retreat", []p{a, b, a}, -1, -1, false},
+		{"pause before retreat A,A,B,A", []p{a, a, b, a}, -1, -1, false},
 		{"two pairs", []p{a, b, a, b}, -1, -1, true},
 		{"changed predecessor", []p{c, b, a, b}, -1, -1, false},
 		{"new cell", []p{a, b, a, b}, 1, -1, false},
@@ -193,6 +210,9 @@ func Test18522PingPongNeedsTwoPairsWithoutProgress(t *testing.T) {
 				r := pl.routes["a"]
 				if got := r.escapeUntil > w.TurnNo || r.blocked[a] > w.TurnNo; got != (tc.want && i == len(tc.ends)-1) {
 					t.Fatal(w.TurnNo, r.escapeUntil, r.blocked)
+				}
+				if !tc.want && r.skipLootUntil > w.TurnNo {
+					t.Fatal("false loop disabled loot", w.TurnNo, r.skipLootUntil)
 				}
 				if tc.name == "two pairs" && i == 3 && r.blocked[a] <= w.TurnNo {
 					t.Fatal("immediate return still an eligible landing")

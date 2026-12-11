@@ -242,6 +242,10 @@ func (r *routeState) observeEnd(n *FlatNav, w *game.World, m game.Mouse) int {
 		// path. Let it resolve the obstruction before choosing another.
 		return 0
 	}
+	// Count up to three distinct endpoints in the uninterrupted history.
+	// A repeat after a pause on A is not evidence of a longer loop.
+	var second game.Point
+	distinct := 1
 	for age := 1; age <= 20 && age <= now.turn; age++ {
 		if age > 2 && r.escapeUntil != 0 {
 			break
@@ -251,6 +255,11 @@ func (r *routeState) observeEnd(n *FlatNav, w *game.World, m game.Mouse) int {
 			break
 		}
 		if v.end != now.end {
+			if distinct == 1 {
+				second, distinct = v.end, 2
+			} else if v.end != second {
+				distinct = 3
+			}
 			continue
 		}
 		if age == 1 {
@@ -274,6 +283,9 @@ func (r *routeState) observeEnd(n *FlatNav, w *game.World, m game.Mouse) int {
 			}
 			r.blocked[prev.end] = max(r.blocked[prev.end], now.turn+1)
 			return age
+		}
+		if distinct < 3 {
+			continue
 		}
 		if r.loopSectors == nil {
 			r.loopSectors = make(map[game.Point]int)

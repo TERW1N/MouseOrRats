@@ -50,7 +50,7 @@ func observeRoom(tr *Tracker, cfg game.Config, cells ...point) {
 }
 
 func TestSpawnCorridorAndSecondSpawnRefineCenter(t *testing.T) {
-	b, err := os.ReadFile("../../docs/sample_arena.json")
+	b, err := os.ReadFile("../../testdata/sample_arena.json")
 	if err != nil {
 		t.Fatal(err)
 	}

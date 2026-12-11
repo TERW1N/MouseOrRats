@@ -108,10 +108,7 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 			float64(w.TurnsRemaining()) <= travel+float64(cfg.SafetyMargin))
 		hard := w.BallDangerHard[m.Position]
 		escape := len(fallback.Mice[len(d.jobs)].Path) > 0
-		j.action, j.mode = defend(m, d.w.DashHits[m.Position], hard, escape)
-		if w.UnsafeStop(m.Position) || w.BallParking[m.Position] > 0 && m.Equipment.Cap == 0 && escape {
-			j.action, j.mode = game.MouseAction{}, ""
-		}
+		j.action, j.mode = d.defense(m, escape)
 		defending = defending || game.BallDamage(hard, m.Equipment.Cap) > 0
 		if j.mode != "" {
 			j.target = m.Position
@@ -175,11 +172,45 @@ func incoming(hits [4]int, facing game.Dir, armored bool) int {
 	return total
 }
 
-func defend(m game.Mouse, hits [4]int, hardBallHits int, hasSafeEscape bool) (game.MouseAction, string) {
+func (d *dispatch) dashDamage(m game.Mouse, p game.Point, facing game.Dir) int {
+	if m.ImmunityTurns > 0 || len(d.w.DashHits) == 0 {
+		return 0
+	}
+	return incoming(d.w.DashHits[p], facing, m.Equipment.Armor > 0)
+}
+
+// A coarse danger flag alone cannot certify a landing. With hit directions
+// the scorer can compare the approaches that actually reach it.
+func (d *dispatch) noSafeFacing(m game.Mouse, p game.Point) bool {
+	if m.ImmunityTurns > 0 || !d.w.DashDanger[p] {
+		return false
+	}
+	hits := d.w.DashHits[p]
+	if hits == ([4]int{}) {
+		return true
+	}
+	for _, dir := range game.Directions {
+		if incoming(hits, dir, m.Equipment.Armor > 0) < m.HP {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *dispatch) defense(m game.Mouse, escape bool) (game.MouseAction, string) {
+	w, p := d.w, m.Position
+	mustLeave := w.UnsafeStop(p) || w.BallParking[p] > 0 && m.Equipment.Cap == 0 && escape
+	return defend(m, w.DashHits[p], w.BallDangerHard[p], mustLeave)
+}
+
+func defend(m game.Mouse, hits [4]int, hardBallHits int, mustLeave bool) (game.MouseAction, string) {
 	if m.ImmunityTurns > 0 {
 		hits = [4]int{}
 	}
 	enemyDmg := incoming(hits, m.Facing, m.Equipment.Armor > 0)
+	if mustLeave && enemyDmg < m.HP {
+		return game.MouseAction{}, ""
+	}
 	ballDmg := game.BallDamage(hardBallHits, m.Equipment.Cap)
 	standDmg := enemyDmg + ballDmg
 	if standDmg >= m.HP {
@@ -188,11 +219,6 @@ func defend(m game.Mouse, hits [4]int, hardBallHits int, hasSafeEscape bool) (ga
 				return game.MouseAction{Heal: k}, "heal"
 			}
 		}
-	}
-	if ballDmg > 0 && hasSafeEscape {
-		return game.MouseAction{}, ""
-	}
-	if standDmg >= m.HP && m.Pocket.Coins >= 2 {
 		best, facing := m.HP, game.Dir("")
 		for _, dir := range game.Directions {
 			if dmg := incoming(hits, dir, m.Equipment.Armor > 0) + ballDmg; dmg < best {
@@ -214,7 +240,7 @@ func defend(m game.Mouse, hits [4]int, hardBallHits int, hasSafeEscape bool) (ga
 	return game.MouseAction{}, ""
 }
 
-func (d *dispatch) free(m game.Mouse, p game.Point) bool {
+func (d *dispatch) canLand(m game.Mouse, p game.Point) bool {
 	id := d.ends[p]
 	if r := d.routes[m.ID]; r != nil && p != m.Position && r.blocked[p] > d.w.TurnNo {
 		return false
@@ -223,21 +249,21 @@ func (d *dispatch) free(m game.Mouse, p game.Point) bool {
 	if id != "" && id != m.ID || d.w.UnsafeStop(p) || game.BallDamage(d.w.BallDangerHard[p], m.Equipment.Cap) > 0 {
 		return false
 	}
-	if !avoidDash || m.ImmunityTurns > 0 || !d.w.DashDanger[p] {
+	// A caller with just the coarse danger mask has no direction to score.
+	return !avoidDash || m.ImmunityTurns > 0 || !d.w.DashDanger[p] || d.w.DashHits[p] != ([4]int{})
+}
+
+// Keep exposed courier destinations out of long-range assignments. A local
+// prefix may still break through a survivable hit when the bypass is long.
+func (d *dispatch) free(m game.Mouse, p game.Point) bool {
+	if !d.canLand(m, p) {
+		return false
+	}
+	if m.Pocket.Coins < 2 || d.dashDamage(m, p, m.Facing) == 0 {
 		return true
 	}
 	r := d.routes[m.ID]
-	if r == nil || r.escapeUntil <= d.w.TurnNo {
-		return false
-	}
-	// A threatened landing can break a repeated collision if its damage
-	// is survivable. The prefix scorer checks the actual arrival facing.
-	for _, dir := range game.Directions {
-		if incoming(d.w.DashHits[p], dir, m.Equipment.Armor > 0) < m.HP {
-			return true
-		}
-	}
-	return false
+	return r != nil && r.escapeUntil > d.w.TurnNo
 }
 
 func (d *dispatch) claim(j *job, mode string, p game.Point) {
@@ -370,7 +396,7 @@ func (d *dispatch) allocateLoot() {
 				return
 			}
 			detour, ok := d.detour(j, p)
-			if !ok || p == j.mouse.Position || d.w.BallDangerHard[p] != 0 || d.w.DashDanger[p] {
+			if !ok || p == j.mouse.Position || d.w.BallDangerHard[p] != 0 || d.noSafeFacing(j.mouse, p) {
 				return
 			}
 			loot := d.w.Loot[p]
@@ -669,7 +695,7 @@ func (d *dispatch) destination(j *job) {
 // The current cell is deliberately absent from path. A mouse may escape a
 // confirmed sweep, and allies may cross in transit even at a reserved landing.
 func (d *dispatch) safePath(j *job, path []game.Point) bool {
-	if len(path) == 0 || !d.free(j.mouse, path[len(path)-1]) {
+	if len(path) == 0 || !d.canLand(j.mouse, path[len(path)-1]) {
 		return false
 	}
 	if game.BallDamage(d.w.BallContacts(j.mouse.Position, path), j.mouse.Equipment.Cap) > 0 {
@@ -700,7 +726,7 @@ func (d *dispatch) move(index int) {
 				j.action.Path = d.gradient(j, index)
 			}
 		}
-		if len(j.action.Path) == 0 && j.action.Facing == "" && !d.free(m, m.Position) {
+		if len(j.action.Path) == 0 && j.action.Facing == "" && (!d.free(m, m.Position) || d.dashDamage(m, m.Position, m.Facing) > 0) {
 			j.action.Path = d.escapePath(m, nil)
 			if j.spawn && len(j.action.Path) > 0 {
 				j.target = j.action.Path[len(j.action.Path)-1]

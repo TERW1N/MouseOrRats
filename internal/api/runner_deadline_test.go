@@ -75,6 +75,15 @@ func (q *quotaProbe) Decide(ctx context.Context, w *game.World, _ game.Config) g
 }
 
 func TestRealLimiterRoundsArenaAndOrdinary1430msTurn(t *testing.T) {
+	testEarlyLogBudget(t, 1.43, []string{"plan", "move", "logs"})
+}
+
+func TestEarlyLogsWithTwoSpentTokensAnd1750ms(t *testing.T) {
+	testEarlyLogBudget(t, 1.75, []string{"logs", "plan", "move"})
+}
+
+func testEarlyLogBudget(t *testing.T, firstTurn float64, firstOrder []string) {
+	t.Helper()
 	client, err := api.New("http://arena.invalid", "test-credential")
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +98,11 @@ func TestRealLimiterRoundsArenaAndOrdinary1430msTurn(t *testing.T) {
 			body = api.RoundsResp{Now: now, Rounds: []api.Round{{Status: "active", EndAt: now.Add(time.Hour)}}}
 		case "/api/arena":
 			turn++
-			body = game.Snapshot{RoundID: "test", TurnNo: turn, NextTurnIn: 1.43, Moves: []game.MoveResult{{Reason: "trap"}}}
+			left := 1.43
+			if turn == 1 {
+				left = firstTurn
+			}
+			body = game.Snapshot{RoundID: "test", TurnNo: turn, NextTurnIn: left, Moves: []game.MoveResult{{Reason: "trap"}}}
 		case "/api/logs":
 			body = []api.LogMessage{}
 		case "/api/move":
@@ -113,7 +126,7 @@ func TestRealLimiterRoundsArenaAndOrdinary1430msTurn(t *testing.T) {
 	if q.delay[1] < 850*time.Millisecond || q.delay[2] <= 0 || q.delay[2] > 400*time.Millisecond {
 		t.Fatal("unexpected real token delays", q.delay)
 	}
-	if !slices.Equal(q.order[1], []string{"plan", "move", "logs"}) || !slices.Equal(q.order[2], []string{"logs", "plan", "move"}) {
+	if !slices.Equal(q.order[1], firstOrder) || !slices.Equal(q.order[2], []string{"logs", "plan", "move"}) {
 		t.Fatal(q.order)
 	}
 }

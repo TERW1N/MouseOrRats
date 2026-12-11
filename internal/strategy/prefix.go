@@ -26,14 +26,14 @@ func (d *dispatch) fallback() game.TickDecision {
 			continue
 		}
 		best, bestRadial := math.MaxInt, math.MaxInt
-		bestRank := 2
+		bestRank, bestDamage := math.MaxInt, 0
 		movement := w.StepsFor(m)
 		inside := w.MouseSpawn[m.ID] == game.SpawnInside && m.ImmunityTurns == 0
 		var step game.Point
 		if m.Speed > 0 {
 			for _, dir := range game.Directions {
 				q := m.Position.Add(dir.Delta())
-				if !w.CanMouseStep(m, m.Position, q) || claimed[q] || !d.free(m, q) || w.StepHazard(q, m.Equipment.Cap) {
+				if !movement.CanStep(m.Position, q, false) || claimed[q] || !d.canLand(m, q) || w.StepHazard(q, m.Equipment.Cap) {
 					continue
 				}
 				score := 4 * q.Dist(center)
@@ -55,23 +55,29 @@ func (d *dispatch) fallback() game.TickDecision {
 						d.nav.version == w.GridVersion && d.nav.distance(d.nav.index(q)) < unreachable) {
 					rank = 0
 				}
+				damage := d.dashDamage(m, q, dir)
+				if damage >= m.HP {
+					rank = lethalDashTier
+				}
+				score += damage
 				if rank < bestRank || rank == bestRank && (score < best || score == best && radial < bestRadial) {
-					bestRank, best, bestRadial, step = rank, score, radial, q
+					bestRank, best, bestRadial, bestDamage, step = rank, score, radial, damage, q
 				}
 			}
 		}
 		var path []game.Point
 		if best != math.MaxInt {
 			path = []game.Point{step}
-		} else if m.Speed > 0 && !d.free(m, m.Position) {
-			// Every safe neighbour may be a reserved endpoint. Cross an ally on
-			// known floor to reach the first free landing beyond it.
-			path = d.escapePath(m, claimed)
 		}
-		a, mode := defend(m, w.DashHits[m.Position], w.BallDangerHard[m.Position], len(path) > 0)
-		if w.UnsafeStop(m.Position) || w.BallParking[m.Position] > 0 && m.Equipment.Cap == 0 && len(path) > 0 {
-			a, mode = game.MouseAction{}, ""
+		if m.Speed > 0 && (bestDamage > 0 || len(path) == 0 && (!d.free(m, m.Position) || len(w.DashHits) > 0)) {
+			// Cross a threatened or occupied neighbour to a safer landing.
+			if escape := d.escapePath(m, claimed); len(escape) > 0 {
+				path = escape
+			} else if bestDamage >= m.HP && d.canSurviveHold(m) {
+				path = nil
+			}
 		}
+		a, mode := d.defense(m, len(path) > 0)
 		target := m.Position
 		if mode == "" {
 			if len(path) > 0 {
@@ -103,7 +109,7 @@ func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.
 	seen := map[game.Point]bool{m.Position: true}
 	bestDmg, bestParent := m.HP, -1
 	var bestEnd game.Point
-	forcedParent := -1
+	forcedParent, forcedDamage := -1, m.HP
 	var forcedEnd game.Point
 	unsafeHere := d.w.UnsafeStop(m.Position) || game.BallDamage(d.w.BallDangerHard[m.Position], m.Equipment.Cap) > 0
 	for i := 0; i < len(nodes); i++ {
@@ -132,12 +138,9 @@ func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.
 			}
 			id := d.ends[p]
 			if game.BallDamage(hits, m.Equipment.Cap) <= 0 && !claimed[p] && (id == "" || id == m.ID) {
-				damage := incoming(d.w.DashHits[p], dir, m.Equipment.Armor > 0)
-				if m.ImmunityTurns > 0 {
-					damage = 0
-				}
-				if unsafeHere && forcedParent < 0 && damage < m.HP && d.w.SurvivesRearmingHatch(m, p, hits) {
-					forcedParent, forcedEnd = i, p
+				damage := d.dashDamage(m, p, dir)
+				if unsafeHere && damage < forcedDamage && d.w.SurvivesRearmingHatch(m, p, hits) {
+					forcedParent, forcedDamage, forcedEnd = i, damage, p
 				}
 				if !d.w.UnsafeStop(p) && damage < bestDmg {
 					bestDmg, bestParent, bestEnd = damage, i, p
@@ -176,6 +179,15 @@ type endpoint struct {
 	end                      game.Point
 	facing                   game.Dir // A turn on the current cell.
 	valid                    bool
+	trapped                  bool
+}
+
+// Ordinary tiers range from -1 (exact goal) to 6 (a trapped next sweep).
+const lethalDashTier = 8
+
+func (d *dispatch) canSurviveHold(m game.Mouse) bool {
+	return !d.w.UnsafeStop(m.Position) &&
+		d.dashDamage(m, m.Position, m.Facing)+game.BallDamage(d.w.BallDangerHard[m.Position], m.Equipment.Cap) < m.HP
 }
 
 func (e endpoint) beats(b endpoint) bool {
@@ -189,6 +201,31 @@ func (e endpoint) beats(b endpoint) bool {
 		return e.proximity < b.proximity
 	}
 	return e.steps < b.steps
+}
+
+func (d *dispatch) preferSafeLanding(safe, exposed endpoint) endpoint {
+	if !safe.valid {
+		return exposed
+	}
+	if !exposed.valid || exposed.tier >= lethalDashTier || safe.tier == -1 {
+		return safe
+	}
+	if safe.trapped != exposed.trapped {
+		if safe.trapped {
+			return exposed
+		}
+		return safe
+	}
+	// Spend one extra floor step on a dash-free bypass, or two if we
+	// have already walked the landing. A longer detour can cost a turn.
+	detour := int64(4 * floorCost)
+	if d.w.OwnSafe[safe.end] {
+		detour *= 2
+	}
+	if exposed.score+detour < safe.score {
+		return exposed
+	}
+	return safe
 }
 
 // A clear ray and its two flanks approximate the forward field of view.
@@ -219,7 +256,7 @@ func (d *dispatch) waypoint(j *job) (game.Point, bool) {
 	steps := j.search.steps(j.target)
 	immediate := steps > 0 && steps <= m.Speed && (j.mode == "exit" || j.mode == "check candidate")
 	if j.mode == "loot" && steps <= m.Speed {
-		if steps > 0 && d.w.BallDangerHard[j.target] == 0 && !d.w.DashDanger[j.target] &&
+		if steps > 0 && d.w.BallDangerHard[j.target] == 0 && !d.noSafeFacing(m, j.target) &&
 			d.safePath(j, j.search.path(j.target, m.Speed)) {
 			return j.target, true
 		}
@@ -323,7 +360,7 @@ func (d *dispatch) gradient(j *job, index int) []game.Point {
 		return d.choosePrefix(j, index, goal, precise, avoidSoft)
 	}
 	best := choose(soft)
-	if soft && (!best.valid || best.tier >= 2 && d.free(m, m.Position) && !d.w.BallDangerSoft[m.Position]) {
+	if soft && (!best.valid || best.tier >= lethalDashTier || best.tier >= 2 && d.free(m, m.Position) && !d.w.BallDangerSoft[m.Position]) {
 		// A ghost in the only forward corridor is a cost, never a permanent wall.
 		other := choose(false)
 		if other.valid && (!best.valid || other.tier < best.tier) {
@@ -334,7 +371,10 @@ func (d *dispatch) gradient(j *job, index int) []game.Point {
 	}
 	if immediateLoot && (!best.valid || best.facing != "" || best.end != goal) {
 		// Preserve the assignment even when every route to it crosses soft fog.
-		return j.search.path(goal, m.Speed)
+		path := j.search.path(goal, m.Speed)
+		if d.unthreatenedLanding(m, path) {
+			return path
+		}
 	}
 	if !best.valid {
 		return nil
@@ -352,6 +392,27 @@ func (d *dispatch) gradient(j *job, index int) []game.Point {
 	return d.finishPrefix(j, path)
 }
 
+func (d *dispatch) unthreatenedLanding(m game.Mouse, path []game.Point) bool {
+	end := path[len(path)-1]
+	if m.ImmunityTurns > 0 {
+		return true
+	}
+	hits := d.w.DashHits[end]
+	if hits == ([4]int{}) {
+		return !d.w.DashDanger[end]
+	}
+	from := m.Position
+	if len(path) > 1 {
+		from = path[len(path)-2]
+	}
+	for _, dir := range game.Directions {
+		if from.Add(dir.Delta()) == end {
+			return incoming(hits, dir, m.Equipment.Armor > 0) == 0
+		}
+	}
+	return false
+}
+
 func (d *dispatch) finishPrefix(j *job, path []game.Point) []game.Point {
 	m := j.mouse
 	if last := len(path) - 1; last >= 1 && d.w.Grid[path[last]].Kind == game.Unknown {
@@ -362,7 +423,7 @@ func (d *dispatch) finishPrefix(j *job, path []game.Point) []game.Point {
 		movement := d.w.StepsFor(m)
 		crossed := slices.ContainsFunc(path[:last], movement.OutsideAt)
 		if probe.Sub(corner) != corner.Sub(from) && !d.w.BallDangerSoft[corner] && !d.trappedByNextSweep(m, corner, crossed) &&
-			(m.ImmunityTurns > 0 || !d.w.DashDanger[corner]) {
+			d.unthreatenedLanding(m, path[:last]) {
 			// Stop where lateral sight can resolve a blind bend. An observed
 			// opening beyond it already supports taking the single fog step.
 			opening := false
@@ -423,13 +484,14 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 		return int64(unreachable) + int64(p.Dist(goal))*floorCost
 	}
 	originCost := distance(start, m.Position)
+	underDash := d.dashDamage(m, m.Position, m.Facing) > 0
 	weighSoft := !avoidSoft && m.Equipment.Cap == 0 && len(d.w.BallDangerSoft) > 0
 	cautious := !scout(m) || m.HP <= 75 && m.Equipment.Cap == 0
 	escaping := j.route != nil && j.route.escapeUntil > d.w.TurnNo
 	penalty := d.trailPenalty(m)
 	offsets := [4]int{-n.stride, 1, n.stride, -1}
 	localOffsets := [4]int{-localWidth, 1, localWidth, -1}
-	var best endpoint
+	var safe, exposed endpoint
 	for _, slot := range s.order[:s.count] {
 		parent := int(slot)
 		steps := int(s.localDist[parent]) + 1
@@ -445,7 +507,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 				continue
 			}
 			fog := n.cellKind[id] == game.Unknown
-			if q == m.Position || !d.free(m, q) || avoidSoft && d.w.BallDangerSoft[q] {
+			if q == m.Position || !d.canLand(m, q) || avoidSoft && d.w.BallDangerSoft[q] {
 				continue
 			}
 			endSlot := parent + localOffsets[dir]
@@ -465,7 +527,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 			}
 			cost := distance(id, q)
 			improves := cost < originCost
-			if !escaping && cautious && fog && !improves && !d.w.Hazard(m.Position, m.Equipment.Cap) && !d.w.UnsafeStop(m.Position) {
+			if !escaping && !underDash && cautious && fog && !improves && !d.w.Hazard(m.Position, m.Equipment.Cap) && !d.w.UnsafeStop(m.Position) {
 				continue
 			}
 			tier := 0
@@ -491,14 +553,16 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 			if precise && q == goal && !(avoidSoft && d.w.BallDangerSoft[q]) {
 				tier = -1
 			}
+			// A hit at the landing belongs to the next turn. Its facing
+			// is this final edge, even on an exact goal or escape waypoint.
+			damage := d.dashDamage(m, q, game.Directions[dir])
+			if damage >= m.HP {
+				tier = lethalDashTier
+			} else if damage > 0 {
+				tier = max(0, tier)
+				score += int64(damage)
+			}
 			if escaping {
-				if d.w.DashDanger[q] && m.ImmunityTurns == 0 {
-					damage := incoming(d.w.DashHits[q], game.Directions[dir], m.Equipment.Armor > 0)
-					if damage >= m.HP {
-						continue
-					}
-					score += int64(damage)
-				}
 				score += j.route.escapeCost(q, dir, d.w)
 			}
 			if m.Equipment.Cap > 0 && len(d.w.BallDangerHard) > 0 {
@@ -546,6 +610,10 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 				}
 				score += 100 * int64(exposure)
 			}
+			best := &safe
+			if damage > 0 {
+				best = &exposed
+			}
 			if best.valid && tier >= best.tier && score-5 > best.score && (improves || fog || cost > originCost) {
 				continue
 			}
@@ -553,17 +621,24 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 			downhill := n.cost[ahead] != 0 && (n.distance(ahead) < n.distance(id) || distance(ahead, q.Add(game.Directions[dir].Delta())) < cost)
 			bonus, opens := n.forwardView(id, delta, offsets[(dir+1)%4], downhill)
 			_, visited := d.w.Visits[q]
-			if cautious && !fog && !visited && opens && cost <= originCost {
+			if tier < lethalDashTier && cautious && !fog && !visited && opens && cost <= originCost {
 				tier = 0
 			}
-			if d.trappedByNextSweep(m, q, s.crossed[parent]) {
+			trapped := d.trappedByNextSweep(m, q, s.crossed[parent])
+			if trapped {
 				tier += 4
 			}
-			e := endpoint{tier: tier, score: score - int64(bonus), proximity: q.Dist(j.target), steps: steps, parent: parent, end: q, valid: true}
-			if e.beats(best) {
-				best = e
+			e := endpoint{tier: tier, score: score - int64(bonus), proximity: q.Dist(j.target), steps: steps, parent: parent, end: q, valid: true, trapped: trapped}
+			if e.beats(*best) {
+				*best = e
 			}
 		}
+	}
+	// A one-step detour can be lateral even when the exposed goal is
+	// directly ahead. Compare their costs across ordinary progress tiers.
+	best := d.preferSafeLanding(safe, exposed)
+	if best.valid && best.tier >= lethalDashTier && d.canSurviveHold(m) {
+		return endpoint{}
 	}
 	// One rotation can expose the next corridor without spending a blind step.
 	// Once facing that way, the same rotation is ineligible on the next tick.
@@ -573,7 +648,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 		for dir, delta := range offsets {
 			ahead := start + delta
 			face := game.Directions[dir]
-			if n.cost[ahead] == 0 {
+			if n.cost[ahead] == 0 || d.dashDamage(m, m.Position, face) > 0 {
 				continue
 			}
 			if _, opens := n.forwardView(start, delta, offsets[(dir+1)%4], distance(ahead, m.Position.Add(face.Delta())) < originCost); opens {

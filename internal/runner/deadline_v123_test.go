@@ -39,7 +39,7 @@ func (p *moveBudgetProbe) PostMoveDelay() time.Duration {
 	return 0
 }
 
-func (p *moveBudgetProbe) PreMoveLogDelay() time.Duration { return 0 }
+func (p *moveBudgetProbe) PreMoveLogDelay() time.Duration { return p.PostMoveDelay() }
 
 func (p *moveBudgetProbe) Decide(ctx context.Context, w *game.World, _ game.Config) game.TickDecision {
 	d, ok := ctx.Deadline()
@@ -106,18 +106,21 @@ func TestPostMoveDeadlineColdArenaAndWarmRTT(t *testing.T) {
 
 func TestWarmPostWindowAndShortDeadline(t *testing.T) {
 	var r Runner
-	r.observePost(api.RawHTTP{Latency: time.Second, ColdConnection: true})
+	observe := func(latency time.Duration, cold bool) {
+		r.observePost(context.Background(), api.RawHTTP{TS: time.Now(), Latency: latency, ColdConnection: cold}, nil)
+	}
+	observe(time.Second, true)
 	if r.postRTT() != 50*time.Millisecond {
 		t.Fatal("cold POST entered window")
 	}
 	for i := 1; i <= 20; i++ {
-		r.observePost(api.RawHTTP{Latency: time.Duration(i) * 20 * time.Millisecond})
+		observe(time.Duration(i)*20*time.Millisecond, false)
 	}
 	if r.postRTT() != 380*time.Millisecond {
 		t.Fatal("p95", r.postRTT())
 	}
 	for range 20 {
-		r.observePost(api.RawHTTP{Latency: time.Millisecond})
+		observe(time.Millisecond, false)
 	}
 	if r.postRTT() != 20*time.Millisecond {
 		t.Fatal("window failed to expire or missed minimum", r.postRTT())

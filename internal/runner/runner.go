@@ -35,6 +35,8 @@ type Runner struct {
 	Log                 *log.Logger
 	postRTTs            [20]time.Duration
 	postCount, nextPost int
+	postBackoff         time.Duration
+	postBackoffClear    int
 }
 type schedule struct {
 	active       bool
@@ -66,22 +68,42 @@ const plannerReserve = 250 * time.Millisecond
 const postReserve = 150 * time.Millisecond
 const moveMargin = 40 * time.Millisecond
 
-func (r *Runner) observePost(raw api.RawHTTP) {
+func (r *Runner) observePost(ctx context.Context, raw api.RawHTTP, err error) {
+	// The client stamps TS only after acquiring its limiter token.
+	if raw.TS.IsZero() {
+		return
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			r.postBackoffClear = 0
+			if errors.Is(err, context.DeadlineExceeded) {
+				r.postBackoff = max(300*time.Millisecond, min(700*time.Millisecond, max(2*r.postBackoff, raw.Latency)))
+			}
+		}
+		return
+	}
 	if raw.ColdConnection || raw.Latency <= 0 {
+		r.postBackoffClear = 0
 		return
 	}
 	r.postRTTs[r.nextPost] = raw.Latency
 	r.nextPost = (r.nextPost + 1) % len(r.postRTTs)
 	r.postCount = min(r.postCount+1, len(r.postRTTs))
+	if r.postBackoff > 0 {
+		r.postBackoffClear++
+		if r.postBackoffClear >= 2 {
+			r.postBackoff, r.postBackoffClear = 0, 0
+		}
+	}
 }
 
 func (r *Runner) postRTT() time.Duration {
 	if r.postCount == 0 {
-		return 50 * time.Millisecond
+		return max(50*time.Millisecond, r.postBackoff)
 	}
 	samples := r.postRTTs
 	slices.Sort(samples[:r.postCount])
-	return max(20*time.Millisecond, samples[r.postCount-1-r.postCount/20])
+	return max(20*time.Millisecond, samples[r.postCount-1-r.postCount/20], r.postBackoff)
 }
 
 func planDeadline(now, turnEnd time.Time, postBudget time.Duration) time.Time {
@@ -322,18 +344,17 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 			turnEnd = minTime(turnEnd, deadline)
 		}
 		postRTT := r.postRTT()
-		postBudget := func() time.Duration { return postReserve + postRTT + r.API.PostMoveDelay() }
 		polled := false
 		if quota, ok := r.API.(interface{ PreMoveLogDelay() time.Duration }); early && ok {
-			const reserve = earlyLogTimeout + plannerReserve
+			reserve := earlyLogTimeout + plannerReserve + postReserve + postRTT
 			delay := quota.PreMoveLogDelay()
-			if time.Until(turnEnd) >= delay+reserve+postBudget() {
+			if time.Until(turnEnd) >= delay+reserve {
 				if delay > 0 {
 					if err := sleep(ctx, delay); err != nil {
 						return err
 					}
 				}
-				if time.Until(turnEnd) >= reserve+postBudget() && quota.PreMoveLogDelay() == 0 {
+				if time.Until(turnEnd) >= reserve && quota.PreMoveLogDelay() == 0 {
 					short, cancel := context.WithTimeout(ctx, earlyLogTimeout)
 					err := pollLogs(short)
 					cancel()
@@ -344,7 +365,7 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 				}
 			}
 		}
-		planCtx, endPlan := context.WithDeadline(ctx, planDeadline(time.Now(), turnEnd, postBudget()))
+		planCtx, endPlan := context.WithDeadline(ctx, planDeadline(time.Now(), turnEnd, postReserve+postRTT+r.API.PostMoveDelay()))
 		d, notes := decide(planCtx, r.Planner, &t.World, cfg)
 		endPlan()
 		if ctx.Err() != nil {
@@ -358,13 +379,13 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 		moveErr := moveCtx.Err()
 		if moveErr == nil {
 			_, move, moveErr = r.API.PostMove(moveCtx, d.Command)
+			r.observePost(ctx, move, moveErr)
 		}
 		endMove()
 		if err := appendHTTP(record.Exchange("move", id, turn, move, moveErr)); err != nil {
 			return err
 		}
 		if moveErr == nil {
-			r.observePost(move)
 			t.Remember(d.Command)
 		} else {
 			r.Log.Printf("move [%d]: %v", turn, moveErr)

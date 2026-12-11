@@ -109,8 +109,6 @@ func (c *Client) exchange(ctx context.Context, method, path string, body, out an
 	if err := c.limit.wait(ctx); err != nil {
 		return raw, err
 	}
-	start := time.Now()
-	raw.TS = start
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(data))
 	if err != nil {
 		return raw, errors.New("could not create API request")
@@ -124,12 +122,20 @@ func (c *Client) exchange(ctx context.Context, method, path string, body, out an
 		trace := &httptrace.ClientTrace{GotConn: func(c httptrace.GotConnInfo) { cold.Store(!c.Reused) }}
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	}
+	if err := ctx.Err(); err != nil {
+		return raw, err
+	}
+	start := time.Now()
+	raw.TS = start
 	res, err := c.http.Do(req)
 	raw.ColdConnection = cold.Load()
 	if err != nil {
 		raw.Latency = time.Since(start)
 		if ctx.Err() != nil {
 			return raw, ctx.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return raw, context.DeadlineExceeded
 		}
 		return raw, errors.New(strings.ReplaceAll(err.Error(), c.token, "[redacted]"))
 	}
@@ -145,6 +151,12 @@ func (c *Client) exchange(ctx context.Context, method, path string, body, out an
 	}
 	if readErr != nil {
 		raw.ParseErr = "incomplete HTTP body"
+		if ctx.Err() != nil {
+			return raw, ctx.Err()
+		}
+		if errors.Is(readErr, context.DeadlineExceeded) {
+			return raw, context.DeadlineExceeded
+		}
 	}
 	success := raw.Status >= 200 && raw.Status < 300
 	schema := out

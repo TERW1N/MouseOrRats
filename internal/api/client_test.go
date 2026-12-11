@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -13,13 +14,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"datsescape/internal/game"
 )
 
 func TestSampleArena(t *testing.T) {
-	b, err := os.ReadFile("../../docs/sample_arena.json")
+	b, err := os.ReadFile("../../testdata/sample_arena.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +106,36 @@ func TestLimiterBurstRollingWindowAndCancellation(t *testing.T) {
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (fn roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func TestPostDeadlineDistinguishesWireFromLimiter(t *testing.T) {
+	for _, phase := range []string{"limiter", "headers", "body"} {
+		t.Run(phase, func(t *testing.T) {
+			c, err := New("http://fixture.invalid", rand.Text())
+			if err != nil {
+				t.Fatal(err)
+			}
+			called := false
+			c.http.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+				called = true
+				if phase == "headers" {
+					return nil, context.DeadlineExceeded
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(iotest.ErrReader(context.DeadlineExceeded))}, nil
+			})
+			if phase == "limiter" {
+				c.limit.delay(time.Now())
+				c.limit.delay(time.Now())
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+			defer cancel()
+			_, raw, err := c.PostMove(ctx, MoveReq{})
+			if !errors.Is(err, context.DeadlineExceeded) || called != (phase != "limiter") ||
+				raw.TS.IsZero() == called || (raw.Latency > 0) != called {
+				t.Fatalf("phase=%s called=%v start=%v latency=%v err=%v", phase, called, raw.TS, raw.Latency, err)
+			}
+		})
+	}
+}
 func TestAPIExchanges(t *testing.T) {
 	token := rand.Text()
 	c, err := New("http://game.invalid", token)
@@ -115,7 +147,7 @@ func TestAPIExchanges(t *testing.T) {
 	if tr.MaxIdleConnsPerHost != 4 || tr.DisableCompression || tr.DisableKeepAlives || c.http.Timeout != 3*time.Second {
 		t.Fatal("transport settings differ")
 	}
-	sample, err := os.ReadFile("../../docs/sample_arena.json")
+	sample, err := os.ReadFile("../../testdata/sample_arena.json")
 	if err != nil {
 		t.Fatal(err)
 	}

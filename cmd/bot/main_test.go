@@ -45,7 +45,7 @@ func TestDotenvAndOverrides(t *testing.T) {
 }
 func TestReplayCLIWithRealSampleWithoutCredentials(t *testing.T) {
 	t.Setenv("DATS_TOKEN", "")
-	s, err := os.ReadFile("../../docs/sample_arena.json")
+	s, err := os.ReadFile("../../testdata/sample_arena.json")
 	if err != nil {
 		t.Fatal(err)
 	}

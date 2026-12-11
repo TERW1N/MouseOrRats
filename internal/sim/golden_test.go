@@ -142,7 +142,7 @@ func TestGoldenServerTurns(t *testing.T) {
 }
 
 func sampleGolden(t *testing.T) {
-	raw, err := os.ReadFile("../../docs/sample_arena.json")
+	raw, err := os.ReadFile("../../testdata/sample_arena.json")
 	if err != nil {
 		t.Fatal(err)
 	}
