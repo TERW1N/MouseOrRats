@@ -37,6 +37,7 @@ func (s Stats) lost() int { l := s.Losses; return l.Hatch + l.Ball + l.Enemy + l
 
 type team struct {
 	Stats
+	respawnRNG, teleportRNG  *rand.Rand
 	start, tripLoss, respawn int
 	moves                    []game.MoveResult
 	events                   []game.TrapEvent
@@ -59,18 +60,18 @@ type intent struct {
 	path, trace                        []point
 }
 type Engine struct {
-	board                          *arena
-	rules                          Rules
-	turn, last, our                int
-	roundID                        string
-	teams                          []team
-	units                          []unit
-	occ                            map[point]int
-	ids                            map[string]int
-	views                          map[viewKey][]point
-	respawns, teleports, resources *rand.Rand
-	pending                        [3]int
-	ballForecast                   ballForecast
+	board                    *arena
+	rules                    Rules
+	turn, last, our          int
+	roundID                  string
+	teams                    []team
+	units                    []unit
+	occ                      map[point]int
+	ids                      map[string]int
+	views                    map[viewKey][]point
+	initialSpawns, resources *rand.Rand
+	pending                  [3]int
+	ballForecast             ballForecast
 }
 
 // NewEngine starts one seeded round. Team indices match the CLI order: our
@@ -80,7 +81,7 @@ func NewEngine(o Options, ourTeams int, overlay *Overlay) (*Engine, error) {
 	if err := o.validate(ourTeams); err != nil {
 		return nil, err
 	}
-	a, err := generate(o.Diameter, o.Teams, o.Seed, o.Densities, overlay)
+	a, err := generateProfile(o.Diameter, o.Teams, o.Seed, o.Densities, overlay, o.Profile)
 	if err != nil {
 		return nil, err
 	}
@@ -90,9 +91,11 @@ func NewEngine(o Options, ourTeams int, overlay *Overlay) (*Engine, error) {
 func newEngine(a *arena, seed int64, turns int, names []string, our int, rules Rules) *Engine {
 	e := &Engine{board: a, turn: 1, last: turns, roundID: fmt.Sprintf("sim-%d", seed), our: our, rules: rules,
 		teams: make([]team, len(names)), units: make([]unit, squad*len(names)), occ: make(map[point]int), ids: make(map[string]int), views: make(map[viewKey][]point),
-		respawns: stream(seed, 5), teleports: stream(seed, 6), resources: stream(seed, 7)}
+		initialSpawns: stream(seed, 5), resources: stream(seed, 7)}
 	for i, name := range names {
 		e.teams[i].Name = name
+		e.teams[i].respawnRNG = stream(seed, 10000+2*uint64(i))
+		e.teams[i].teleportRNG = stream(seed, 10001+2*uint64(i))
 		e.spawnTeam(i, 1)
 	}
 	return e
@@ -114,8 +117,12 @@ func (e *Engine) spawnTeam(ti, turn int) {
 	if len(free) == 0 {
 		return
 	}
-	r := e.board.rooms[free[e.respawns.IntN(len(free))]]
-	e.respawns.Shuffle(len(r.cells), func(i, j int) { r.cells[i], r.cells[j] = r.cells[j], r.cells[i] })
+	rng := e.teams[ti].respawnRNG
+	if turn == 1 {
+		rng = e.initialSpawns
+	}
+	r := e.board.rooms[free[rng.IntN(len(free))]]
+	rng.Shuffle(len(r.cells), func(i, j int) { r.cells[i], r.cells[j] = r.cells[j], r.cells[i] })
 	t := &e.teams[ti]
 	t.start, t.respawn, t.tripLoss = turn, 0, 0
 	for j := range squad {
@@ -203,7 +210,7 @@ func (e *Engine) teleport(i int) {
 	}
 	if n > 0 {
 		delete(e.occ, from)
-		u.Position = choices[e.teleports.IntN(n)]
+		u.Position = choices[e.teams[u.team].teleportRNG.IntN(n)]
 		e.occ[u.Position] = i
 	}
 	e.log(i, "teleported %v -> %v", from, u.Position)
@@ -359,7 +366,10 @@ func (e *Engine) Step(commands []game.Command) {
 			}
 			continue
 		}
-		recall[ti] = cmd.Recall && counts[ti] > 0 && counts[ti] <= 3
+		recall[ti] = cmd.Recall && counts[ti] > 0 && counts[ti] <= 2
+		if cmd.Recall && !recall[ti] {
+			e.teams[ti].Invalid++
+		}
 		if recall[ti] {
 			continue
 		}

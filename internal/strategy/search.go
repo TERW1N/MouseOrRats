@@ -12,6 +12,7 @@ type localSearch struct {
 	localDist, localParent [localSize]int32
 	firstDir, softSteps    [localSize]uint8
 	stamp                  [localSize]uint32
+	trailCost              [localSize]float64
 	localGen               uint32
 	order                  [localSize]int32
 	count                  int
@@ -57,7 +58,7 @@ func (s *localSearch) path(p game.Point, speed int) []game.Point {
 
 // Fog may be an endpoint of the tree, never an interior vertex. Reservations
 // belong to endpoints of commands and do not constrain the search tree.
-func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft bool) {
+func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft bool, entryPenalty ...int) {
 	s.center, s.count = m.Position, 1
 	s.localGen++
 	if s.localGen == 0 {
@@ -69,8 +70,12 @@ func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft 
 	stride := [4]int{-n.stride, 1, n.stride, -1}
 	w := n.world
 	weighSoft := !avoidSoft && m.Equipment.Cap == 0 && len(w.BallDangerSoft) > 0
-	s.softSteps[localStart] = 0
-	hazards := len(w.TrapsKnown) > 0 || m.Equipment.Cap == 0 && (len(w.BallDangerHard) > 0 || avoidSoft && len(w.BallDangerSoft) > 0)
+	s.softSteps[localStart], s.trailCost[localStart] = 0, 0
+	penalty := 0
+	if len(entryPenalty) > 0 {
+		penalty = entryPenalty[0]
+	}
+	hazards := len(w.TrapsKnown) > 0 || len(w.BallDangerHard) > 0 || m.Equipment.Cap == 0 && avoidSoft && len(w.BallDangerSoft) > 0
 	limit = min(localRadius, limit)
 	for k := 0; k < s.count; k++ {
 		i := int(s.order[k])
@@ -86,7 +91,7 @@ func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft 
 		for dir, delta := range offset {
 			j, to := i+delta, from+stride[dir]
 			seen := s.stamp[j] == s.localGen
-			if seen && (!weighSoft || int(s.localDist[j]) != steps || s.softSteps[i] >= s.softSteps[j]) {
+			if seen && ((!weighSoft && penalty == 0) || int(s.localDist[j]) != steps) {
 				continue
 			}
 			if !n.canStep(from, to) || !fog && n.cellKind[to] == game.Unknown {
@@ -94,20 +99,27 @@ func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft 
 			}
 			if hazards {
 				q := s.point(j)
-				if w.Hazard(q, m.Equipment.Cap) || avoidSoft && m.Equipment.Cap == 0 && w.BallDangerSoft[q] {
+				// A way around a sweep must clear it along the whole detour.
+				// Otherwise each replanning step can turn back toward the same
+				// blocked corridor as soon as the ball is beyond one move.
+				if game.BallDamage(w.BallDangerHard[q]-w.BallParking[q], m.Equipment.Cap) > 0 ||
+					steps <= m.Speed && avoidSoft && m.Equipment.Cap == 0 && w.BallDangerSoft[q] {
+					continue
+				}
+				if tr, known := w.TrapsKnown[q]; known && w.TurnNo+(steps-1)/max(1, m.Speed) >= tr.ActiveAgainTurn {
 					continue
 				}
 			}
-			if weighSoft {
-				risk := s.softSteps[i]
-				if w.BallDangerSoft[s.point(j)] {
-					risk++
-				}
-				if seen && risk >= s.softSteps[j] {
-					continue
-				}
-				s.softSteps[j] = risk
+			risk := s.softSteps[i]
+			q := s.point(j)
+			if weighSoft && steps <= m.Speed && w.BallDangerSoft[q] {
+				risk++
 			}
+			trail := s.trailCost[i] + trailEntry(w, q, n.cellKind[to], penalty)
+			if seen && (risk > s.softSteps[j] || risk == s.softSteps[j] && trail >= s.trailCost[j]) {
+				continue
+			}
+			s.softSteps[j], s.trailCost[j] = risk, trail
 			s.localParent[j], s.localDist[j], s.stamp[j] = int32(i), int32(steps), s.localGen
 			s.firstDir[j] = s.firstDir[i]
 			if i == localStart {

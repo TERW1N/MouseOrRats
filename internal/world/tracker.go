@@ -25,10 +25,17 @@ type arenaTime struct {
 	at   time.Time
 }
 
+type mouseTurn struct {
+	id   string
+	turn int
+}
+
 type Tracker struct {
+	trapStops            map[mouseTurn]game.Point
 	World                game.World
 	ExitHint             *game.Point
 	inheritedExit        bool
+	nativeExitCells      []game.Point
 	candidateBase        map[game.Point]game.CellKind
 	DamageEvents         DamageEvents
 	LossEvents           LossEvents
@@ -54,7 +61,9 @@ type Tracker struct {
 func (t *Tracker) PendingDisappearances() int { return len(t.pending) }
 
 func (t *Tracker) reset(s game.Snapshot, cfg game.Config) {
-	confirmed := t.World.Confirmed
+	confirmed := slices.Clone(t.World.Confirmed)
+	slices.SortFunc(confirmed, pointOrder)
+	confirmed = slices.Compact(confirmed)
 	if t.World.MapSize() != s.MapSize() {
 		confirmed, t.ExitHint = nil, nil
 	}
@@ -62,8 +71,8 @@ func (t *Tracker) reset(s game.Snapshot, cfg game.Config) {
 		ExitHint: t.ExitHint, inheritedExit: len(confirmed) > 0, candidateBase: make(map[game.Point]game.CellKind),
 		World: game.World{Grid: make(game.Grid), Loot: make(map[game.Point]game.Loot), TrapsKnown: make(map[game.Point]game.Trap),
 			BagBlocked: make(map[string]map[game.Point]string), Confirmed: confirmed,
-			Visits: make(map[game.Point]int), TurnDuration: time.Duration(cfg.TurnSeconds * float64(time.Second))},
-		firstTurn: s.TurnNo, seenLogs: make(map[string]bool),
+			OwnSafe: make(map[game.Point]bool), EnemySafe: make(map[game.Point]bool), Visits: make(map[game.Point]int), TurnDuration: time.Duration(cfg.TurnSeconds * float64(time.Second))},
+		trapStops: make(map[mouseTurn]game.Point), firstTurn: s.TurnNo, seenLogs: make(map[string]bool),
 	}
 	for _, p := range confirmed {
 		t.World.SetCell(p, game.Cell{Kind: game.ExitConfirmed, LastSeenTurn: -1})
@@ -102,7 +111,29 @@ func (t *Tracker) Update(s game.Snapshot, now, end time.Time, cfg game.Config) b
 		return false
 	}
 	w.RoundEndAt = end
+	size := s.MapSize()
+	if size == [2]int{} {
+		s.Size = prev.Size
+	} else {
+		if t.inheritedExit && prev.RoundID != "" && prev.MapSize() != size {
+			t.forgetInheritedExit()
+		}
+		s.Size = &size
+	}
+	sizeChanged := prev.MapSize() != s.MapSize()
 	if prev.RoundID != "" && s.TurnNo == prev.TurnNo {
+		// A repeated poll may add static map data. Leave trip and move
+		// processing on the original turn while admitting new observations.
+		if sizeChanged || len(s.EvacuationCells) > 0 {
+			w.Size = s.Size
+			if len(s.EvacuationCells) > 0 {
+				w.EvacuationCells = slices.Clone(s.EvacuationCells)
+			}
+			t.observeExitCells(s.EvacuationCells, sizeChanged)
+			t.updateEstimate(cfg, nil)
+			t.refreshCandidates()
+			t.updateScore()
+		}
 		return false
 	}
 	if !at.IsZero() && s.TurnNo > prev.TurnNo {
@@ -116,15 +147,7 @@ func (t *Tracker) Update(s game.Snapshot, now, end time.Time, cfg game.Config) b
 	// Positions and pockets are compared to this cohort on the next tick,
 	// even when a caller reuses its arena decode buffer.
 	s.Mice = slices.Clone(s.Mice)
-	size := s.MapSize()
-	if size == [2]int{} {
-		s.Size = prev.Size
-	} else {
-		if t.inheritedExit && prev.RoundID != "" && prev.MapSize() != size {
-			t.forgetInheritedExit()
-		}
-		s.Size = &size
-	}
+	s.Enemy = slices.Clone(s.Enemy)
 	w.Snapshot, w.ObservedAt = s, now
 	t.arenaTimes = append(t.arenaTimes, arenaTime{s.TurnNo, now})
 	t.observeBagVisits(prev, s)
@@ -145,8 +168,19 @@ func (t *Tracker) Update(s game.Snapshot, now, end time.Time, cfg game.Config) b
 	}
 	var boundary []game.Point
 	for _, m := range s.Moves {
-		path := paths[m.MouseID]
-		observeMoveTrap(w, m, path)
+		path, accepted := paths[m.MouseID]
+		t.observeMoveTrap(m, path)
+		if accepted && m.Steps >= 0 && m.Steps <= len(path) {
+			n := m.Steps
+			if m.Reason == "trap" || m.Reason == "teleport" {
+				n = max(0, n-1)
+			} else if m.Position != nil {
+				t.safe(w.OwnSafe, *m.Position)
+			}
+			for _, p := range path[:n] {
+				t.safe(w.OwnSafe, p)
+			}
+		}
 		if m.Steps < 0 || m.Steps >= len(path) {
 			continue
 		}
@@ -195,6 +229,8 @@ func (t *Tracker) Update(s game.Snapshot, now, end time.Time, cfg game.Config) b
 			t.Spawns = slices.DeleteFunc(t.Spawns, func(p game.Point) bool { return p == m.Position })
 		}
 	}
+	t.observeExitCells(s.EvacuationCells, sizeChanged)
+	t.enemyTrails(prev, s)
 	t.updateLoot(s)
 	live := make(map[string]int, len(s.Mice))
 	for _, m := range s.Mice {
@@ -308,6 +344,7 @@ func (t *Tracker) updateLoot(s game.Snapshot) {
 			l.Loose = &game.Inventory{Pocket: l.Pocket, Equipment: l.Equipment}
 		}
 		l.Bag = true
+		l.HiddenBag = l.HiddenBag || b.Coins == 0 && b.Cheese == 0 && b.Boots == 0 && b.Belt == 0 && b.Armor == 0 && b.Cap == 0
 		l.LastSeenTurn = s.TurnNo
 		l.Coins += b.Coins
 		l.Cheese += b.Cheese
@@ -454,12 +491,72 @@ func (t *Tracker) refreshCandidates() {
 		}
 	}
 	if len(w.Confirmed) > 0 {
-		w.Candidates = w.ExitProbes()
+		w.Candidates = w.ArenaExitProbes()
 	}
+}
+
+func (t *Tracker) observeExitCells(cells []game.Point, sizeChanged bool) {
+	if len(cells) == 0 && (!sizeChanged || len(t.nativeExitCells) == 0) {
+		return
+	}
+	w := &t.World
+	for _, p := range cells {
+		if !slices.Contains(t.nativeExitCells, p) {
+			t.nativeExitCells = append(t.nativeExitCells, p)
+		}
+		t.setConfirmed(p, game.Cell{LastSeenTurn: w.TurnNo})
+	}
+	lo, hi := game.ExitBounds(t.nativeExitCells)
+	if center, ok := game.CenteredExit(w.MapSize(), t.nativeExitCells); ok {
+		r := game.Point{game.ExitSize / 2, game.ExitSize / 2}
+		lo, hi = center.Sub(r), center.Add(r)
+	}
+	// A cached or inferred exit can disagree with the first direct sighting.
+	// Keep each earlier confirmation that still fits in the same 5x5 square.
+	w.Confirmed = slices.DeleteFunc(w.Confirmed, func(p game.Point) bool {
+		for axis := range 2 {
+			if max(hi[axis], p[axis])-min(lo[axis], p[axis]) >= game.ExitSize {
+				if slices.Contains(t.nativeExitCells, p) {
+					return false
+				}
+				t.clearExitCell(p)
+				return true
+			}
+		}
+		return false
+	})
+	t.inheritedExit = false
+	t.updateExitAnchor()
+}
+
+func (t *Tracker) setConfirmed(p game.Point, c game.Cell) {
+	w := &t.World
+	c.Kind = game.ExitConfirmed
+	w.SetCell(p, c)
+	delete(t.candidateBase, p)
+	if i, found := slices.BinarySearchFunc(w.Confirmed, p, pointOrder); !found {
+		w.Confirmed = slices.Insert(w.Confirmed, i, p)
+	}
+}
+
+func (t *Tracker) updateExitAnchor() {
+	w := &t.World
+	if center, ok := game.CenteredExit(w.MapSize(), t.nativeExitCells); ok {
+		w.Estimate.Valid, w.Estimate.Center, w.Estimate.Method = true, center, "arena size"
+		return
+	}
+	radius := w.Estimate.Radius
+	w.Estimate = knownExitAnchor(w.Confirmed, "confirmed exit")
+	w.Estimate.Radius = radius
 }
 
 func (t *Tracker) confirm(p game.Point, logged bool) {
 	w := &t.World
+	if len(t.nativeExitCells) > 0 && w.Estimate.Method == "arena size" {
+		if _, ok := game.CenteredExit(w.MapSize(), []game.Point{p}); !ok {
+			return
+		}
+	}
 	if len(w.Confirmed) > 0 {
 		lo, hi := game.ExitBounds(w.Confirmed)
 		for axis := range 2 {
@@ -472,17 +569,8 @@ func (t *Tracker) confirm(p game.Point, logged bool) {
 			}
 		}
 	}
-	c := w.Grid[p]
-	c.Kind = game.ExitConfirmed
-	w.SetCell(p, c)
-	delete(t.candidateBase, p)
-	if !slices.Contains(w.Confirmed, p) {
-		w.Confirmed = append(w.Confirmed, p)
-		slices.SortFunc(w.Confirmed, pointOrder)
-	}
-	radius := w.Estimate.Radius
-	w.Estimate = knownExitAnchor(w.Confirmed, "confirmed exit")
-	w.Estimate.Radius = radius
+	t.setConfirmed(p, w.Grid[p])
+	t.updateExitAnchor()
 	t.inheritedExit = false
 }
 
@@ -594,12 +682,28 @@ func (t *Tracker) ApplyLogs(logs []api.LogMessage) {
 		when, _ := time.Parse(time.RFC3339Nano, l.Time)
 		teleport := strings.Contains(msg, "teleport") || strings.Contains(msg, "телепорт")
 		pos := firstLogPoint(msg, teleport)
+		fired := t.loggedTrapTurn(when)
+		words := strings.Fields(msg)
+		if len(words) >= 2 && words[0] == "mouse" {
+			key := mouseTurn{words[1], fired}
+			if p, pending := t.trapStops[key]; pending {
+				switch {
+				case strings.Contains(msg, "rolling ball"):
+					delete(t.trapStops, key)
+				case strings.Contains(msg, "hatch"):
+					if pos == nil {
+						pos = &p
+					}
+					delete(t.trapStops, key)
+				}
+			}
+		}
 		if pos != nil {
 			switch {
 			case teleport:
-				rememberTrap(&t.World, *pos, "teleport", t.loggedTrapTurn(when))
+				rememberTrap(&t.World, *pos, "teleport", fired)
 			case strings.Contains(msg, "hatch"), strings.Contains(msg, "люк"):
-				rememberTrap(&t.World, *pos, "hatch", t.loggedTrapTurn(when))
+				rememberTrap(&t.World, *pos, "hatch", fired)
 			}
 		}
 		outcome := logOutcome.FindStringSubmatchIndex(msg)

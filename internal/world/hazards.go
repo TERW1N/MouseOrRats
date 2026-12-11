@@ -17,6 +17,7 @@ func updateHazards(w *game.World, dt int) {
 }
 
 const ballMemory = 8
+const patrolMemory = 12
 const fogMemory = 2
 
 type ballPose struct {
@@ -142,6 +143,10 @@ func trackBalls(w *game.World, dt int) {
 				}
 				if d == distance {
 					tracks[j] = observedBall(tr, w.TurnNo)
+					f := projectBall(w, ballPose{tr.Position, tr.Facing})
+					if b.AltTTL == 0 && f.fogAt == len(f.path) {
+						tracks[j].TTL = patrolMemory
+					}
 					used[i] = true
 					break
 				}
@@ -163,6 +168,10 @@ func trackBalls(w *game.World, dt int) {
 	w.TrackedBalls = tracks[:0]
 	w.BallDangerHard = make(map[game.Point]int)
 	w.BallDangerSoft = make(map[game.Point]bool)
+	w.NextBallSweep = nil
+	w.BallPasses = make(map[game.Point][]int)
+	w.BallParking = make(map[game.Point]int)
+	pass := 0
 	for _, b := range tracks {
 		seen := b.LastSeenTurn == w.TurnNo
 		if !seen {
@@ -177,19 +186,32 @@ func trackBalls(w *game.World, dt int) {
 			}
 		}
 		w.TrackedBalls = append(w.TrackedBalls, b)
-		if seen && !b.Active {
-			continue
-		}
 		f := projectBall(w, ballPose{b.Position, b.Facing})
 		hardEnd := 0
-		if seen {
+		if seen && b.Active {
 			hardEnd = f.fogAt
-		}
-		for i, p := range f.path[:hardEnd] {
-			if !slices.Contains(f.path[:i], p) {
-				w.BallDangerHard[p]++
+			if f.fogAt == len(f.path) {
+				next := projectBall(w, f.end)
+				if w.NextBallSweep == nil {
+					w.NextBallSweep = make(map[game.Point]bool)
+				}
+				for _, p := range next.path[:next.fogAt] {
+					w.NextBallSweep[p] = true
+				}
 			}
+		} else if seen {
+			w.BallParking[b.Position]++
+			w.BallDangerHard[b.Position]++
 		}
+		game.BallLegs(f.path[:hardEnd], func(leg []game.Point) {
+			pass++
+			for i, p := range leg {
+				if i == 0 || p != leg[i-1] {
+					w.BallDangerHard[p]++
+					w.BallPasses[p] = append(w.BallPasses[p], pass)
+				}
+			}
+		})
 		for _, p := range f.path[hardEnd:] {
 			w.BallDangerSoft[p] = true
 		}
@@ -266,6 +288,8 @@ func ProjectDashes(w *game.World) {
 func rememberTrap(w *game.World, p game.Point, kind string, firedTurn int) {
 	// The arena for N+1 reports the last turn's events. A trap that fired
 	// on N becomes active again at the beginning of N+6.
+	delete(w.OwnSafe, p)
+	delete(w.EnemySafe, p)
 	again := firedTurn + 6
 	if old, ok := w.TrapsKnown[p]; !ok || again > old.ActiveAgainTurn {
 		if !ok || old.Type != kind {
@@ -275,26 +299,19 @@ func rememberTrap(w *game.World, p game.Point, kind string, firedTurn int) {
 	}
 }
 
-func observeMoveTrap(w *game.World, m game.MoveResult, path []game.Point) {
-	var kind string
-	var p game.Point
-	switch {
-	case m.Reason == "trap" && m.Position != nil:
-		kind, p = "hatch", *m.Position
-	case m.Reason == "teleport" && m.Steps >= 0 && m.Steps < len(path):
-		kind, p = "teleport", path[m.Steps]
-	default:
+// Generic trap stops are ambiguous until a log identifies the cause.
+func (t *Tracker) observeMoveTrap(m game.MoveResult, path []game.Point) {
+	w := &t.World
+	if m.Reason == "trap" && m.Position != nil {
+		t.trapStops[mouseTurn{m.MouseID, w.TurnNo - 1}] = *m.Position
+	}
+	if m.Reason != "teleport" || m.Steps <= 0 || m.Steps > len(path) {
 		return
 	}
 	for _, e := range w.TrapEvents {
-		// A generic trap stop can also be a ball. A teleport event
-		// gives the actual entrance even if our path estimate differs.
-		if m.Reason == "trap" && (e.MouseID == m.MouseID || e.Position == p) {
-			return
-		}
-		if m.Reason == "teleport" && e.Type == "teleport" && (e.MouseID == m.MouseID || e.MouseID == "") {
+		if e.Type == "teleport" && (e.MouseID == m.MouseID || e.MouseID == "") {
 			return
 		}
 	}
-	rememberTrap(w, p, kind, w.TurnNo-1)
+	rememberTrap(w, path[m.Steps-1], "teleport", w.TurnNo-1)
 }

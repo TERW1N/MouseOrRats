@@ -1,0 +1,300 @@
+package world
+
+import (
+	"slices"
+
+	"datsescape/internal/game"
+)
+
+func updateHazards(w *game.World, dt int) {
+	for _, e := range w.TrapEvents {
+		if e.Type == "hatch" || e.Type == "teleport" {
+			rememberTrap(w, e.Position, e.Type, w.TurnNo-1)
+		}
+	}
+	trackBalls(w, dt)
+	ProjectDashes(w)
+}
+
+const ballMemory = 8
+const fogMemory = 2
+
+type ballPose struct {
+	p   game.Point
+	dir game.Dir
+}
+
+func opposite(d game.Dir) game.Dir {
+	switch d {
+	case game.Up:
+		return game.Down
+	case game.Down:
+		return game.Up
+	case game.Left:
+		return game.Right
+	case game.Right:
+		return game.Left
+	}
+	return d
+}
+
+func rollStep(w *game.World, b ballPose, extraWall *game.Point) ballPose {
+	blocked := func(p game.Point) bool {
+		return !w.InBounds(p) || w.Grid[p].Kind == game.Wall || extraWall != nil && p == *extraWall
+	}
+	q := b.p.Add(b.dir.Delta())
+	if blocked(q) {
+		b.dir = opposite(b.dir)
+		q = b.p.Add(b.dir.Delta())
+		if blocked(q) {
+			q = b.p
+		}
+	}
+	return ballPose{q, b.dir}
+}
+
+type flight struct {
+	path   [game.BallSpeed + 1]game.Point
+	end    ballPose
+	fogAt  int // len(path) when the entire sweep is known.
+	alt    [game.BallSpeed + 1]game.Point
+	altEnd ballPose
+}
+
+// At the first unknown cell the two hypotheses are open floor or a wall.
+// Both trajectories spend exactly the same number of substeps, including bounces.
+func projectBall(w *game.World, b ballPose) flight {
+	f := flight{fogAt: game.BallSpeed + 1}
+	f.path[0] = b.p
+	for i := 1; i < len(f.path); i++ {
+		next := rollStep(w, b, nil)
+		if f.fogAt == len(f.path) && w.Grid[next.p].Kind == game.Unknown {
+			f.fogAt = i
+			alt := b
+			for j := i; j < len(f.alt); j++ {
+				alt = rollStep(w, alt, &next.p)
+				f.alt[j] = alt.p
+			}
+			f.altEnd = alt
+		}
+		f.path[i], b = next.p, next
+	}
+	f.end = b
+	return f
+}
+
+func advanceBall(w *game.World, b *game.TrackedBall, dt int) {
+	for turn := w.TurnNo - dt; turn < w.TurnNo && b.TTL > 0; turn++ {
+		b.TTL--
+		// A ball observed disarmed stayed still during that one observed turn.
+		if !b.Active && turn == b.LastSeenTurn {
+			continue
+		}
+		f := projectBall(w, ballPose{b.Position, b.Facing})
+		b.Position, b.Facing = f.end.p, f.end.dir
+		if b.AltTTL > 0 {
+			alt := projectBall(w, ballPose{b.AltPos, b.AltFacing})
+			b.AltPos, b.AltFacing = alt.end.p, alt.end.dir
+			b.AltTTL--
+			if alt.fogAt < len(alt.path) {
+				b.TTL = min(b.TTL, fogMemory)
+			}
+		} else if f.fogAt < len(f.path) {
+			b.AltPos, b.AltFacing, b.AltTTL = f.altEnd.p, f.altEnd.dir, min(b.TTL, fogMemory)
+		}
+		if f.fogAt < len(f.path) {
+			b.TTL = min(b.TTL, fogMemory)
+		}
+	}
+}
+
+func observedBall(trap game.VisibleTrap, turn int) game.TrackedBall {
+	return game.TrackedBall{Position: trap.Position, Facing: trap.Facing, Active: trap.Active, LastSeenTurn: turn, TTL: ballMemory}
+}
+
+func trackBalls(w *game.World, dt int) {
+	var visible []game.VisibleTrap
+	for _, tr := range w.Traps {
+		if tr.Type == "ball" {
+			visible = append(visible, tr)
+		}
+	}
+	tracks := w.TrackedBalls
+	for i := range tracks {
+		advanceBall(w, &tracks[i], dt)
+	}
+	tracks = slices.DeleteFunc(tracks, func(b game.TrackedBall) bool { return b.TTL == 0 })
+	used := make([]bool, len(visible))
+	// Visit all exact matches before distance one, then two. LastSeenTurn and
+	// used consume both sides of a match, even for two co-located observations.
+	for distance := 0; distance <= 2; distance++ {
+		for i, tr := range visible {
+			if used[i] {
+				continue
+			}
+			for j, b := range tracks {
+				if b.LastSeenTurn == w.TurnNo {
+					continue
+				}
+				d := b.Position.Dist(tr.Position)
+				if b.AltTTL > 0 {
+					d = min(d, b.AltPos.Dist(tr.Position))
+				}
+				if d == distance {
+					tracks[j] = observedBall(tr, w.TurnNo)
+					used[i] = true
+					break
+				}
+			}
+		}
+	}
+	for i, tr := range visible {
+		if !used[i] {
+			tracks = append(tracks, observedBall(tr, w.TurnNo))
+		}
+	}
+
+	contradicted := func(p game.Point) bool {
+		if w.Grid[p].LastSeenTurn != w.TurnNo || !slices.Contains(w.Cells, p) {
+			return false
+		}
+		return !slices.ContainsFunc(visible, func(v game.VisibleTrap) bool { return v.Position.Dist(p) <= 1 })
+	}
+	w.TrackedBalls = tracks[:0]
+	w.BallDangerHard = make(map[game.Point]int)
+	w.BallDangerSoft = make(map[game.Point]bool)
+	for _, b := range tracks {
+		seen := b.LastSeenTurn == w.TurnNo
+		if !seen {
+			if b.AltTTL > 0 && contradicted(b.AltPos) {
+				b.AltTTL = 0
+			}
+			if contradicted(b.Position) {
+				if b.AltTTL == 0 {
+					continue
+				}
+				b.Position, b.Facing, b.TTL, b.AltTTL = b.AltPos, b.AltFacing, min(b.TTL, b.AltTTL), 0
+			}
+		}
+		w.TrackedBalls = append(w.TrackedBalls, b)
+		if seen && !b.Active {
+			continue
+		}
+		f := projectBall(w, ballPose{b.Position, b.Facing})
+		hardEnd := 0
+		if seen {
+			hardEnd = f.fogAt
+		}
+		for i, p := range f.path[:hardEnd] {
+			if !slices.Contains(f.path[:i], p) {
+				w.BallDangerHard[p]++
+			}
+		}
+		for _, p := range f.path[hardEnd:] {
+			w.BallDangerSoft[p] = true
+		}
+		for _, p := range f.alt[f.fogAt:] {
+			w.BallDangerSoft[p] = true
+		}
+		if b.AltTTL > 0 {
+			alt := projectBall(w, ballPose{b.AltPos, b.AltFacing})
+			for _, p := range alt.path {
+				w.BallDangerSoft[p] = true
+			}
+		}
+	}
+}
+
+// ProjectDashes counts each reachable strike once per attacker and target.
+func ProjectDashes(w *game.World) {
+	w.DashDanger = make(map[game.Point]bool)
+	w.DashHits = make(map[game.Point][4]int)
+	for _, enemy := range w.Enemy {
+		if enemy.DashCooldown != 0 {
+			continue
+		}
+		d := enemy.Facing.Delta()
+		if d == (game.Point{}) {
+			continue
+		}
+		speed := enemy.Speed // Effective walking speed already includes boots.
+		if speed <= 0 {
+			speed = 5
+			if enemy.Equipment.Boots > 0 {
+				speed += 2
+			}
+		}
+		reach := speed + 3
+		if enemy.Pocket.Cheese > 0 {
+			reach += 3
+		}
+		// The strike cell is one step ahead of the attacker's unchanged
+		// facing. Only targets in its original forward half-plane are visible.
+		direction := 0
+		for game.Directions[direction] != enemy.Facing {
+			direction++
+		}
+		front := []game.Point{enemy.Position}
+		seen := map[game.Point]bool{enemy.Position: true}
+		for i := 0; i <= reach && len(front) > 0; i++ {
+			var next []game.Point
+			for _, p := range front {
+				hit := p.Add(d)
+				rel := hit.Sub(enemy.Position)
+				if rel[0]*d[0]+rel[1]*d[1] >= 0 && w.Grid.CanStep(p, hit) {
+					w.DashDanger[hit] = true
+					hits := w.DashHits[hit]
+					hits[direction]++
+					w.DashHits[hit] = hits
+				}
+				if i == reach {
+					continue
+				}
+				for _, dir := range game.Directions {
+					q := p.Add(dir.Delta())
+					if !seen[q] && w.Grid.CanStep(p, q) {
+						seen[q] = true
+						next = append(next, q)
+					}
+				}
+			}
+			front = next
+		}
+	}
+}
+
+func rememberTrap(w *game.World, p game.Point, kind string, firedTurn int) {
+	// The arena for N+1 reports the last turn's events. A trap that fired
+	// on N becomes active again at the beginning of N+6.
+	again := firedTurn + 6
+	if old, ok := w.TrapsKnown[p]; !ok || again > old.ActiveAgainTurn {
+		if !ok || old.Type != kind {
+			w.MarkNavDirty(p)
+		}
+		w.TrapsKnown[p] = game.Trap{Type: kind, ActiveAgainTurn: again}
+	}
+}
+
+func observeMoveTrap(w *game.World, m game.MoveResult, path []game.Point) {
+	var kind string
+	var p game.Point
+	switch {
+	case m.Reason == "trap" && m.Position != nil:
+		kind, p = "hatch", *m.Position
+	case m.Reason == "teleport" && m.Steps >= 0 && m.Steps < len(path):
+		kind, p = "teleport", path[m.Steps]
+	default:
+		return
+	}
+	for _, e := range w.TrapEvents {
+		// A generic trap stop can also be a ball. A teleport event
+		// gives the actual entrance even if our path estimate differs.
+		if m.Reason == "trap" && (e.MouseID == m.MouseID || e.Position == p) {
+			return
+		}
+		if m.Reason == "teleport" && e.Type == "teleport" && (e.MouseID == m.MouseID || e.MouseID == "") {
+			return
+		}
+	}
+	rememberTrap(w, p, kind, w.TurnNo-1)
+}

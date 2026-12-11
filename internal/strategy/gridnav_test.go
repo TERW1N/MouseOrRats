@@ -278,7 +278,10 @@ func TestFlatNavResyncAndRoundChange(t *testing.T) {
 	}
 }
 
-func BenchmarkPlanFiveMice911(b *testing.B) {
+func BenchmarkPlanFiveMice911(b *testing.B)               { benchmarkFive(b, false) }
+func BenchmarkChangingMapFiveMiceEnemies911(b *testing.B) { benchmarkFive(b, true) }
+
+func benchmarkFive(b *testing.B, enemies bool) {
 	cfg := game.DefaultConfig()
 	w := ground(0, 0, m("south", 529, 891, 1), m("west", 96, 713, 2), m("north", 507, 16, 1), m("east", 894, 508, 1), m("northwest", 160, 126, 2))
 	w.Estimate = game.Estimate{Valid: true, Center: *cfg.PriorCenter, Radius: 442}
@@ -310,6 +313,12 @@ func BenchmarkPlanFiveMice911(b *testing.B) {
 		w.Loot[q] = game.Loot{Pocket: game.Pocket{Coins: 1}}
 		w.TrapsKnown[mouse.Position.Add(p{1, 2})] = game.Trap{Type: "hatch"}
 	}
+	if enemies {
+		w.Size = &[2]int{911, 911}
+		for _, m := range w.Mice {
+			w.Enemy = append(w.Enemy, game.EnemyMouse{Mouse: game.Mouse{ID: "enemy-" + m.ID, HP: 100, Speed: 5, Facing: game.Left, Position: m.Position.Add(p{6, 1})}})
+		}
+	}
 	var planner Planner
 	planner.nav.sync(w, cfg)
 	b.ReportAllocs()
@@ -319,6 +328,11 @@ func BenchmarkPlanFiveMice911(b *testing.B) {
 		kind := game.Floor
 		if i%2 == 0 {
 			kind = game.Wall
+		}
+		if enemies {
+			for j := range w.Enemy {
+				w.Enemy[j].Facing = game.Directions[(i+j)%4]
+			}
 		}
 		w.SetCell(p{460, 460}, game.Cell{Kind: kind})
 		for q, l := range w.Loot {

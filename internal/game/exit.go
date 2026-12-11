@@ -2,6 +2,43 @@ package game
 
 const ExitSize = 5
 
+// CenteredExit returns the exact center when the native dimensions and all
+// supplied exit observations agree. A single visible corner suffices.
+func CenteredExit(size [2]int, cells []Point) (Point, bool) {
+	if size[0] <= 0 || size[1] <= 0 || len(cells) == 0 {
+		return Point{}, false
+	}
+	center := Point{size[0] / 2, size[1] / 2}
+	for _, p := range cells {
+		d := p.Sub(center)
+		if max(d[0], -d[0], d[1], -d[1]) > ExitSize/2 {
+			return Point{}, false
+		}
+	}
+	return center, true
+}
+
+// ArenaExitProbes uses the whole central square when dimensions are available.
+// Older recordings without size retain the landing-based estimate.
+func (w *World) ArenaExitProbes() []Point {
+	center, ok := CenteredExit(w.MapSize(), w.Confirmed)
+	if !ok {
+		return w.ExitProbes()
+	}
+	const r = ExitSize / 2
+	var probes []Point
+	for y := -r; y <= r; y++ {
+		for x := -r; x <= r; x++ {
+			p := center.Add(Point{x, y})
+			k := w.Grid[p].Kind
+			if _, tried := w.Visits[p]; k == ExitCandidate || k == Floor && !tried {
+				probes = append(probes, p)
+			}
+		}
+	}
+	return probes
+}
+
 // ExitBounds returns the bounding rectangle of a nonempty set of confirmed cells.
 func ExitBounds(cells []Point) (lo, hi Point) {
 	lo, hi = cells[0], cells[0]

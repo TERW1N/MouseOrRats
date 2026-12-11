@@ -128,6 +128,9 @@ func (t *Tracker) siteFor(p game.Point) int {
 }
 func (t *Tracker) markSpawn(p game.Point, group int) {
 	w := &t.World
+	if w.Grid[p].Kind == game.ExitConfirmed {
+		return
+	}
 	if w.Grid[p].Kind != game.Spawn {
 		t.Spawns = append(t.Spawns, p)
 	}
@@ -176,16 +179,20 @@ func (t *Tracker) startRoom() {
 func (t *Tracker) forgetInheritedExit() {
 	w := &t.World
 	for _, p := range w.Confirmed {
-		c := w.Grid[p]
-		if c.Kind == game.ExitConfirmed {
-			c.Kind = game.Unknown
-			if c.LastSeenTurn >= 0 {
-				c.Kind = game.Floor
-			}
-			w.SetCell(p, c)
-		}
+		t.clearExitCell(p)
 	}
 	w.Confirmed, t.inheritedExit = nil, false
+}
+
+func (t *Tracker) clearExitCell(p game.Point) {
+	c := t.World.Grid[p]
+	if c.Kind == game.ExitConfirmed {
+		c.Kind = game.Unknown
+		if c.LastSeenTurn >= 0 {
+			c.Kind = game.Floor
+		}
+		t.World.SetCell(p, c)
+	}
 }
 
 func (t *Tracker) updateEstimate(cfg game.Config, boundary []game.Point) {
@@ -204,6 +211,9 @@ func (t *Tracker) updateEstimate(cfg game.Config, boundary []game.Point) {
 		}
 	}
 	if len(w.Confirmed) > 0 && !t.inheritedExit {
+		if w.Estimate.Radius <= 0 {
+			w.Estimate.Radius = cfg.InitialRadius
+		}
 		return
 	}
 	if count := len(t.sites) + len(t.border); count != t.surveyCount {

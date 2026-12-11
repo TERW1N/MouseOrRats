@@ -163,7 +163,7 @@ func TestMissingAndInactiveBall(t *testing.T) {
 	for turn := 3; turn <= 6; turn++ {
 		s.TurnNo = turn
 		frame(&tr, s)
-		if len(w.TrackedBalls) != 1 || len(w.BallDangerHard)+len(w.BallDangerSoft) != 0 {
+		if len(w.TrackedBalls) != 1 || len(w.BallDangerHard) != 1 || w.BallDangerHard[point{0, 0}] != 1 || !w.BallDangerSoft[point{6, 0}] {
 			t.Fatal(turn, w.TrackedBalls)
 		}
 	}
@@ -174,12 +174,12 @@ func TestMissingAndInactiveBall(t *testing.T) {
 		t.Fatal("disarmed ball lost outside view", w.BallDangerSoft)
 	}
 }
-func TestHardCountsDistinctBallsAfterBounce(t *testing.T) {
+func TestHardCountsPassagesOfDistinctBallsAfterBounce(t *testing.T) {
 	var tr Tracker
 	s := game.Snapshot{RoundID: "r", TurnNo: 1, Cells: corridor(1, 2, 0), Walls: []point{{0, 0}, {3, 0}},
 		Traps: []game.VisibleTrap{ballAt(1, 0, game.Right, true), ballAt(2, 0, game.Left, true)}}
 	frame(&tr, s)
-	if len(tr.World.BallDangerHard) != 2 || tr.World.BallDangerHard[point{1, 0}] != 2 || tr.World.BallDangerHard[point{2, 0}] != 2 {
+	if len(tr.World.BallDangerHard) != 2 || tr.World.BallDangerHard[point{1, 0}] != 7 || tr.World.BallDangerHard[point{2, 0}] != 7 {
 		t.Fatal(tr.World.BallDangerHard)
 	}
 }

@@ -35,6 +35,7 @@ type ball struct {
 }
 
 type arena struct {
+	live         bool
 	size, radius int
 	center       point
 	floor        []bool
@@ -91,7 +92,10 @@ func (a *arena) carve(p point) {
 // Each edge of a randomized spanning tree forms a 2–4 cell passage.
 // Extra edges introduce loops while retaining blind branches.
 func (a *arena) maze(rng *rand.Rand) {
-	const stride = 4
+	stride := 4
+	if a.live {
+		stride = 8
+	}
 	seen := make([]bool, len(a.floor))
 	stack := []point{a.center}
 	seen[a.index(a.center)] = true
@@ -134,10 +138,22 @@ func (a *arena) maze(rng *rand.Rand) {
 		p := a.pos(i)
 		for _, d := range []point{{1, 0}, {0, 1}} {
 			q := point{p[0] + stride*d[0], p[1] + stride*d[1]}
-			if a.inSquare(q) && seen[a.index(q)] && !a.open(point{p[0] + 3*d[0], p[1] + 3*d[1]}) && rng.IntN(5) == 0 {
+			probe, odds := 3, 5
+			if a.live {
+				probe, odds = stride/2, 3
+			}
+			if a.inSquare(q) && seen[a.index(q)] && !a.open(point{p[0] + probe*d[0], p[1] + probe*d[1]}) && rng.IntN(odds) == 0 {
 				link(p, d)
 			}
 		}
+	}
+	if a.live {
+		for dy := -2; dy <= 2; dy++ {
+			for dx := -2; dx <= 2; dx++ {
+				a.carve(a.center.Add(point{dx, dy}))
+			}
+		}
+		return
 	}
 	// Continuous annuli and radial passages connect the two ring corridors.
 	for i := range a.floor {
@@ -221,8 +237,15 @@ func (a *arena) makeRooms(teams int, offset float64, o *Overlay) error {
 				}
 			}
 			rm.door = at(1, 0)
-			for d := 1; sq(at(d, 0).Sub(a.center)) > (a.radius-15)*(a.radius-15); d++ {
-				a.carve(at(d, 0))
+			for d := 1; ; d++ {
+				p := at(d, 0)
+				if !a.inside(p) {
+					return fmt.Errorf("no maze connection from room at %v", mid)
+				}
+				if sq(p.Sub(a.center)) <= (a.radius-15)*(a.radius-15) && (!a.live || a.open(p)) {
+					break
+				}
+				a.carve(p)
 			}
 			a.rooms = append(a.rooms, rm)
 			if len(a.rooms) == wanted {
@@ -265,7 +288,12 @@ func (a *arena) distances() {
 }
 
 func generate(size, teams int, seed int64, rates Densities, o *Overlay) (*arena, error) {
+	return generateProfile(size, teams, seed, rates, o, "default")
+}
+
+func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, profile string) (*arena, error) {
 	a := newArena(size)
+	a.live = profile == "live"
 	geom := stream(seed, 1)
 	a.maze(geom)
 	if err := a.makeRooms(teams, geom.Float64()*2*math.Pi, o); err != nil {

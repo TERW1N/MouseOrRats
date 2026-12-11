@@ -54,6 +54,9 @@ func (d *dispatch) fallback() game.TickDecision {
 			path = d.escapePath(m, claimed)
 		}
 		a, mode := defend(m, w.DashHits[m.Position], w.BallDangerHard[m.Position], len(path) > 0)
+		if w.BallParking[m.Position] > 0 && m.Equipment.Cap == 0 && len(path) > 0 {
+			a, mode = game.MouseAction{}, ""
+		}
 		target := m.Position
 		if mode == "" {
 			if len(path) > 0 {
@@ -90,11 +93,26 @@ func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.
 		}
 		for _, dir := range game.Directions {
 			p := from.p.Add(dir.Delta())
-			if p == m.Position || !d.w.InBounds(p) || !d.w.Grid.CanStep(from.p, p) || d.w.Hazard(p, m.Equipment.Cap) {
+			if p == m.Position || !d.w.InBounds(p) || !d.w.Grid.CanStep(from.p, p) || d.w.StepHazard(p, m.Equipment.Cap) {
 				continue
 			}
+			// The fallback tree can cross two different ball legs with a cap.
+			// Reject that branch before accepting a superficially safe landing.
+			unsafeLanding := d.w.Hazard(p, m.Equipment.Cap)
+			if m.Equipment.Cap > 0 && len(d.w.BallDangerHard) > 0 {
+				var path [localRadius]game.Point
+				path[from.steps] = p
+				for k := i; nodes[k].steps > 0; k = nodes[k].parent {
+					path[nodes[k].steps-1] = nodes[k].p
+				}
+				hits := d.w.BallContacts(m.Position, path[:from.steps+1])
+				if hits-d.w.BallParking[p] > 1 {
+					continue
+				}
+				unsafeLanding = unsafeLanding || hits > 1
+			}
 			id := d.ends[p]
-			if !claimed[p] && (id == "" || id == m.ID) {
+			if !unsafeLanding && !claimed[p] && (id == "" || id == m.ID) {
 				damage := incoming(d.w.DashHits[p], dir, m.Equipment.Armor > 0)
 				if m.ImmunityTurns > 0 {
 					damage = 0
@@ -173,12 +191,26 @@ func (n *FlatNav) forwardView(end, delta, side int, downhill bool) (bonus int, o
 // Distant approaches share the Dial potential, including directed spawn doors.
 func (d *dispatch) waypoint(j *job) (game.Point, bool) {
 	m := j.mouse
-	precise := j.mode == "loot" || j.spawn || j.mode == "queue" ||
+	precise := j.mode == "loot" || j.mode == "scout branch" || j.spawn || j.mode == "queue" ||
 		j.search != nil && j.search.steps(j.target) >= 0 && j.search.steps(j.target) <= m.Speed ||
-		j.mode == "search center" && m.Position.Dist(d.nav.center) <= m.Speed+game.ExitSize
+		(j.mode == "search center" || j.mode == "exit" || j.mode == "approach" || j.mode == "check candidate") && j.search != nil && j.search.steps(j.target) > 0
+	if r := j.route; r != nil && (r.escapeUntil > d.w.TurnNo || d.w.TurnNo-r.progressTurn >= 10) && !j.spawn {
+		steps := j.search.steps(j.target)
+		immediate := steps > 0 && steps <= m.Speed && (j.mode == "exit" || j.mode == "check candidate" || j.mode == "loot" && needsSupplies(m))
+		if !immediate {
+			if p, ok := d.escapeWaypoint(j); ok {
+				return p, true
+			}
+		}
+	}
 	if precise && j.search != nil {
 		if path := j.search.path(j.target, m.Speed); len(path) > 0 {
 			return path[len(path)-1], true
+		}
+	}
+	if !precise && !scout(m) && len(d.w.OwnSafe) > 0 && (j.route == nil || d.w.TurnNo-j.route.progressTurn < 10) {
+		if p, ok := d.trailWaypoint(j); ok {
+			return p, true
 		}
 	}
 	if !precise && d.barrierAhead(m) {
@@ -252,7 +284,7 @@ func (d *dispatch) gradient(j *job, index int) []game.Point {
 	goal, precise := d.waypoint(j)
 	soft := m.Equipment.Cap == 0 && len(d.w.BallDangerSoft) > 0
 	choose := func(avoidSoft bool) endpoint {
-		s.build(n, m, min(m.Speed, localRadius), false, avoidSoft)
+		s.build(n, m, min(m.Speed, localRadius), false, avoidSoft, d.trailPenalty(m))
 		return d.choosePrefix(j, index, goal, precise, avoidSoft)
 	}
 	best := choose(soft)
@@ -278,10 +310,56 @@ func (d *dispatch) gradient(j *job, index int) []game.Point {
 		path[k] = s.point(i)
 		i = int(s.localParent[i])
 	}
+	return d.finishPrefix(j, path)
+}
+
+func (d *dispatch) finishPrefix(j *job, path []game.Point) []game.Point {
+	m := j.mouse
+	if last := len(path) - 1; last >= 1 && d.w.Grid[path[last]].Kind == game.Unknown {
+		probe, corner, from := path[last], path[last-1], m.Position
+		if last >= 2 {
+			from = path[last-2]
+		}
+		if probe.Sub(corner) != corner.Sub(from) && !d.w.BallDangerSoft[corner] && !d.trappedByNextSweep(m, corner) &&
+			(m.ImmunityTurns > 0 || !d.w.DashDanger[corner]) {
+			// Stop where lateral sight can resolve a blind bend. An observed
+			// opening beyond it already supports taking the single fog step.
+			opening := false
+			for _, dir := range game.Directions {
+				p := probe.Add(dir.Delta())
+				if p != corner && d.w.Grid[p].Kind != game.Unknown && d.w.Grid.CanStep(probe, p) {
+					opening = true
+					break
+				}
+			}
+			if !opening && d.safePath(j, path[:last]) {
+				return path[:last]
+			}
+		}
+	}
 	if d.safePath(j, path) {
 		return path
 	}
 	return nil
+}
+
+// Transit is safe this turn. Only the landing matters if the returning ball
+// will cover it and every known first step out is swept, walled or trapped.
+func (d *dispatch) trappedByNextSweep(m game.Mouse, p game.Point) bool {
+	w := d.w
+	if !w.NextBallSweep[p] || m.Equipment.Cap > 0 || w.Grid[p].Kind == game.ExitConfirmed {
+		return false
+	}
+	for _, dir := range game.Directions {
+		q := p.Add(dir.Delta())
+		if !w.InBounds(q) || w.Grid[q].Kind == game.Unknown || !w.Grid.CanStep(p, q) || w.NextBallSweep[q] {
+			continue
+		}
+		if trap, known := w.TrapsKnown[q]; !known || trap.ActiveAgainTurn > w.TurnNo+1 {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avoidSoft bool) endpoint {
@@ -301,7 +379,9 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 	}
 	originCost := distance(start, m.Position)
 	weighSoft := !avoidSoft && m.Equipment.Cap == 0 && len(d.w.BallDangerSoft) > 0
-	cautious := m.Pocket.Coins >= 2 || m.HP <= 75 && m.Equipment.Cap == 0
+	cautious := !scout(m) || m.HP <= 75 && m.Equipment.Cap == 0
+	escaping := j.route != nil && j.route.escapeUntil > d.w.TurnNo
+	penalty := d.trailPenalty(m)
 	offsets := [4]int{-n.stride, 1, n.stride, -1}
 	localOffsets := [4]int{-localWidth, 1, localWidth, -1}
 	var best endpoint
@@ -340,7 +420,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 			}
 			cost := distance(id, q)
 			improves := cost < originCost
-			if cautious && fog && !improves && !d.w.Hazard(m.Position, m.Equipment.Cap) {
+			if !escaping && cautious && fog && !improves && !d.w.Hazard(m.Position, m.Equipment.Cap) {
 				continue
 			}
 			tier := 0
@@ -349,12 +429,57 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 			} else if cautious && fog {
 				tier = 1
 			}
-			score := cost * 4
+			if escaping {
+				tier = 0
+			}
+			score := cost*4 + int64(4*(s.trailCost[parent]+trailEntry(d.w, q, n.cellKind[id], penalty)))
+			// Compare prefixes over the same movement horizon: deferring steps
+			// is itself exposure when no cleared alternative exists.
+			horizon := m.Speed
+			if precise {
+				horizon = min(horizon, m.Position.Dist(goal))
+			}
+			score += int64(2 * penalty * max(0, horizon-steps))
+			if precise && q == goal && !(avoidSoft && d.w.BallDangerSoft[q]) {
+				tier = -1
+			}
+			if escaping {
+				if d.w.DashDanger[q] && m.ImmunityTurns == 0 {
+					damage := incoming(d.w.DashHits[q], game.Directions[dir], m.Equipment.Armor > 0)
+					if damage >= m.HP {
+						continue
+					}
+					score += int64(damage)
+				}
+				score += j.route.escapeCost(q, dir, d.w)
+			}
+			if m.Equipment.Cap > 0 && len(d.w.BallDangerHard) > 0 {
+				contacts := d.prefixContacts(m, s, parent, q)
+				if contacts > 1 {
+					continue
+				}
+				score += int64(contacts * 90)
+			}
 			if fog {
-				score += 5
+				if n.entryCost(id) >= pinchUnknownCost {
+					score += 4 * (pinchUnknownCost - fogCost)
+				}
+				score += 5 + 4*int64(penalty)
+			}
+			// A mouse with no reserve can take supplies along its assigned
+			// route without a separate return trip to the same corridor.
+			if m.Equipment.Cap == 0 && m.Pocket.Cheese == 0 && (!d.targets[q] || q == j.target) {
+				if l, ok := d.w.Loot[q]; ok && l.LastSeenTurn == d.w.TurnNo {
+					switch {
+					case l.Cheese > 0 || l.Cap > 0:
+						score -= 52
+					case l.Bag && d.w.BagBlocked[m.ID][q] != m.InventorySig():
+						score -= 28
+					}
+				}
 			}
 			// Differentiate equivalent routes of the rear scouts at forks.
-			if index >= 2 && len(d.leader) > 0 {
+			if len(d.w.Confirmed) == 0 && scout(m) && index >= 2 && len(d.leader) > 0 {
 				firstDir := dir
 				if parent != localStart {
 					firstDir = int(s.firstDir[parent])
@@ -383,6 +508,9 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 			if cautious && !fog && !visited && opens && cost <= originCost {
 				tier = 0
 			}
+			if d.trappedByNextSweep(m, q) {
+				tier += 4
+			}
 			e := endpoint{tier: tier, score: score - int64(bonus), proximity: q.Dist(j.target), steps: steps, parent: parent, end: q, valid: true}
 			if e.beats(best) {
 				best = e
@@ -391,7 +519,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 	}
 	// One rotation can expose the next corridor without spending a blind step.
 	// Once facing that way, the same rotation is ineligible on the next tick.
-	if cautious && (!best.valid || best.tier > 0) && d.free(m, m.Position) && !(avoidSoft && d.w.BallDangerSoft[m.Position]) {
+	if !escaping && cautious && (!best.valid || best.tier > 0) && d.free(m, m.Position) && !(avoidSoft && d.w.BallDangerSoft[m.Position]) {
 		// If our present facing already opens a downhill frontier, use the probe.
 		var turn game.Dir
 		for dir, delta := range offsets {

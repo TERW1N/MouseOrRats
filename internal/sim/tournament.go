@@ -18,6 +18,7 @@ import (
 )
 
 type Options struct {
+	Profile, Strategy                       string
 	Diameter, Turns, Teams, Rounds, Workers int
 	Seed                                    int64
 	Rules                                   Rules
@@ -27,9 +28,30 @@ type Options struct {
 }
 
 func Defaults() Options {
-	return Options{Diameter: 911, Turns: 900, Teams: 20, Rounds: 5, Workers: 4, Seed: 42, Rules: DefaultRules(), Densities: DefaultDensities()}
+	return Options{Profile: "default", Strategy: "v12", Diameter: 911, Turns: 900, Teams: 20, Rounds: 5, Workers: 4, Seed: 42, Rules: DefaultRules(), Densities: DefaultDensities()}
 }
+
+// ProfileDefaults returns fully resolved options. Explicit CLI overrides are applied afterwards.
+func ProfileDefaults(profile string) Options {
+	o := Defaults()
+	o.Profile = profile
+	if profile == "live" {
+		o.Diameter = 823
+		o.Rules.BallDisarmTurns = 0
+		o.Densities.Cheese = 0.0065 / 24
+		o.Densities.Coin = 0.005 / 24
+		o.Densities.Hatch, o.Densities.Teleport = 0.012, 0.0055
+	}
+	return o
+}
+
 func (o Options) validate(botCount int) error {
+	if o.Profile != "default" && o.Profile != "live" {
+		return fmt.Errorf("unknown map profile %q", o.Profile)
+	}
+	if o.Strategy != "v11" && o.Strategy != "v12" {
+		return fmt.Errorf("unknown strategy %q", o.Strategy)
+	}
 	if o.Diameter < 51 || o.Diameter%2 == 0 {
 		return fmt.Errorf("diameter must be odd and at least 51")
 	}
@@ -151,6 +173,9 @@ func newMatch(o Options, configs []game.Config, overlay *Overlay, recordIndex in
 	m := &match{engine: e, bots: make([]bot, len(configs)), rivals: make([]rival, o.Teams-len(configs)), commands: make([]game.Command, o.Teams), recordIndex: recordIndex}
 	for i, cfg := range configs {
 		m.bots[i].cfg = boardConfig(cfg, o.Diameter)
+		if i == 0 && o.Strategy == "v11" {
+			m.bots[i].control = new(controlBot)
+		}
 	}
 	for i := range m.rivals {
 		m.rivals[i].kind = i % len(archetypes)

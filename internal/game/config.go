@@ -23,6 +23,7 @@ type Config struct {
 	PriorCenter        *Point  `json:"priorCenter"`
 	InitialRadius      float64 `json:"initialRadius"`
 	RadialWeight       float64 `json:"radialWeight"`
+	UnwalkedPenalty    int     `json:"unwalkedPenalty"`
 	CarryThreshold     int     `json:"carryThreshold"`
 	BeltCarryThreshold int     `json:"beltCarryThreshold"`
 	SafetyMargin       int     `json:"safetyMargin"`
@@ -34,12 +35,12 @@ type Config struct {
 }
 
 func DefaultConfig() Config {
-	return Config{PriorCenter: &Point{455, 455}, InitialRadius: 442, RadialWeight: 2.2, CarryThreshold: 4, BeltCarryThreshold: 6, SafetyMargin: 5, TurnSeconds: 1.5,
-		LootMaxAge: 35, EnableRecall: true, RecallThreshold: 4,
+	return Config{PriorCenter: &Point{455, 455}, InitialRadius: 442, RadialWeight: 2.2, UnwalkedPenalty: 14, CarryThreshold: 4, BeltCarryThreshold: 6, SafetyMargin: 5, TurnSeconds: 1.5,
+		LootMaxAge: 35, EnableRecall: true, RecallThreshold: 3,
 		Weights: Weights{Coins: 15, Cheese: 9, Bag: 18, Boots: 42, Belt: 30, Armor: 17, Cap: 12, Frontier: 5, CenterProgress: 0.18}}
 }
 func (c Config) validate() error {
-	if c.InitialRadius <= 0 || c.RadialWeight < 0 || c.CarryThreshold <= 0 || c.BeltCarryThreshold <= 0 || c.SafetyMargin < 0 ||
+	if c.UnwalkedPenalty < 0 || c.InitialRadius <= 0 || c.RadialWeight < 0 || c.CarryThreshold <= 0 || c.BeltCarryThreshold <= 0 || c.SafetyMargin < 0 ||
 		c.TurnSeconds < 0.001 || c.TurnSeconds > 3600 || c.LootMaxAge < 0 || c.RecallThreshold < 1 {
 		return errors.New("strategy parameters out of range")
 	}

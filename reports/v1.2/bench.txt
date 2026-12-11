@@ -1,0 +1,18 @@
+goos: darwin
+goarch: arm64
+pkg: datsescape/internal/strategy
+cpu: Apple M1
+BenchmarkPlanFiveMice911-8   	     100	  10751138 ns/op	   25625 B/op	      81 allocs/op
+BenchmarkPlanFiveMice911-8   	     100	  11348426 ns/op	   25625 B/op	      81 allocs/op
+BenchmarkPlanFiveMice911-8   	     133	   8307442 ns/op	   22073 B/op	      71 allocs/op
+PASS
+ok  	datsescape/internal/strategy	4.972s
+goos: darwin
+goarch: arm64
+pkg: datsescape/internal/strategy
+cpu: Apple M1
+BenchmarkChangingMapFiveMiceEnemies911-8   	     135	   8801779 ns/op	  281689 B/op	     377 allocs/op
+BenchmarkChangingMapFiveMiceEnemies911-8   	     139	   8298634 ns/op	  281410 B/op	     377 allocs/op
+BenchmarkChangingMapFiveMiceEnemies911-8   	     130	  11390704 ns/op	  282118 B/op	     379 allocs/op
+PASS
+ok  	datsescape/internal/strategy	7.107s

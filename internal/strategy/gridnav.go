@@ -8,14 +8,14 @@ import (
 )
 
 const (
-	floorCost           = 10
-	fogCost             = 13
-	trapPenalty         = 300
-	localRadius         = 25
-	bucketCount         = 512
-	spawnFlag           = 1 << 15
-	blockedStamp uint32 = math.MaxUint32
-	unreachable  int32  = math.MaxInt32
+	floorCost              = 10
+	fogCost                = 13
+	pinchUnknownCost       = 180
+	trapPenalty            = 300
+	localRadius            = 25
+	bucketCount            = 512
+	spawnFlag              = 1 << 15
+	unreachable      int32 = math.MaxInt32
 )
 
 // FlatNav belongs to one planner. A blocked one-cell halo lets the wave visit
@@ -27,10 +27,11 @@ type FlatNav struct {
 	origin, center        game.Point
 	width, height, stride int
 	radius                float64
+	pinchCenter           game.Point
+	pinchRadius           float64
 	cellKind              []game.CellKind
-	cost                  []uint16 // Entry cost and spawnFlag. Zero is impassable.
-	dist                  []int32
-	seenGen               []uint32
+	cost                  []int32 // Entry cost and spawnFlag. Zero is impassable.
+	dist                  []int32 // Starts as a copy of cost. Discovered cells hold -(distance+1).
 	gen                   uint32
 	buckets               [bucketCount][]int32
 	settledThrough        int32
@@ -83,7 +84,7 @@ func (n *FlatNav) loadCell(w *game.World, p game.Point) {
 	}
 	kind := w.Grid[p].Kind
 	n.cellKind[i] = kind
-	cost := uint16(floorCost)
+	cost := int32(floorCost)
 	switch kind {
 	case game.Wall:
 		cost = 0
@@ -92,6 +93,14 @@ func (n *FlatNav) loadCell(w *game.World, p game.Point) {
 		cost = 0
 		if w.MapSize() != [2]int{} || float64(d[0]*d[0]+d[1]*d[1]) <= n.radius*n.radius {
 			cost = fogCost
+			d := p.Sub(n.pinchCenter)
+			r := n.pinchRadius - 25
+			if r > 0 && max(d[0], -d[0], d[1], -d[1]) > game.ExitSize/2+1 &&
+				float64(d[0]*d[0]+d[1]*d[1]) < r*r &&
+				(w.Grid[p.Add(game.Point{-1, 0})].Kind == game.Wall && w.Grid[p.Add(game.Point{1, 0})].Kind == game.Wall ||
+					w.Grid[p.Add(game.Point{0, -1})].Kind == game.Wall && w.Grid[p.Add(game.Point{0, 1})].Kind == game.Wall) {
+				cost = pinchUnknownCost
+			}
 		}
 	}
 	if cost != 0 && n.activeTraps[p] {
@@ -101,10 +110,7 @@ func (n *FlatNav) loadCell(w *game.World, p game.Point) {
 		cost |= spawnFlag
 	}
 	n.cost[i] = cost
-	n.seenGen[i] = 0
-	if cost == 0 {
-		n.seenGen[i] = blockedStamp
-	}
+	n.dist[i] = 0
 }
 
 // Changes to membership invalidate the field directly as well as updating
@@ -154,9 +160,15 @@ func (n *FlatNav) sync(w *game.World, cfg game.Config) {
 	if radius <= 0 {
 		radius = cfg.InitialRadius
 	}
+	pinchCenter, pinchRadius := center, radius
+	if size != [2]int{} {
+		pinchCenter, pinchRadius = game.Point{size[0] / 2, size[1] / 2}, float64(min(size[0], size[1])/2)
+	}
+	pinchChanged := n.pinchCenter != pinchCenter || n.pinchRadius != pinchRadius
+	n.pinchCenter, n.pinchRadius = pinchCenter, pinchRadius
 	radius += 15
 	newWorld := w != n.world || w.RoundID != n.round
-	full := newWorld || center != n.center || radius != n.radius ||
+	full := newWorld || pinchChanged || center != n.center || radius != n.radius ||
 		n.version != w.GridVersion && n.version+uint64(len(w.DirtyCells)) != w.GridVersion
 	extent := int(math.Ceil(radius))
 	origin := n.origin
@@ -205,9 +217,8 @@ func (n *FlatNav) sync(w *game.World, cfg game.Config) {
 		n.width, n.height, n.stride = width, height, width+2
 		count := n.stride * (height + 2)
 		n.cellKind = make([]game.CellKind, count)
-		n.cost = make([]uint16, count)
+		n.cost = make([]int32, count)
 		n.dist = make([]int32, count)
-		n.seenGen = make([]uint32, count)
 	}
 	n.world, n.round, n.origin, n.center, n.radius = w, w.RoundID, origin, center, radius
 	if full || len(w.DirtyCells) > 0 {
@@ -221,12 +232,9 @@ func (n *FlatNav) sync(w *game.World, cfg game.Config) {
 	if full {
 		clear(n.cellKind)
 		clear(n.cost)
-		for i := range n.seenGen {
-			n.seenGen[i] = blockedStamp
-		}
+		clear(n.dist)
 		fillRow := func(x, y, length int) {
 			i := n.index(game.Point{x, y})
-			clear(n.seenGen[i : i+length])
 			for j := range length {
 				n.cost[i+j] = fogCost
 			}
@@ -245,24 +253,46 @@ func (n *FlatNav) sync(w *game.World, cfg game.Config) {
 				}
 			}
 		}
-		for p := range w.Grid {
+		for p, cell := range w.Grid {
 			n.loadCell(w, p)
+			if cell.Kind == game.Wall {
+				n.refreshPinches(w, p)
+			}
 		}
 		for p := range n.activeTraps {
 			n.loadCell(w, p)
 		}
 	} else {
 		for _, p := range w.DirtyCells {
+			i := n.index(p)
+			if i < 0 {
+				continue
+			}
+			wasWall := n.cellKind[i] == game.Wall
 			n.loadCell(w, p)
+			if wasWall != (n.cellKind[i] == game.Wall) {
+				n.refreshPinches(w, p)
+			}
 		}
 	}
 	n.version = w.GridVersion
 	w.DirtyCells = w.DirtyCells[:0]
 }
 
+func (n *FlatNav) refreshPinches(w *game.World, wall game.Point) {
+	for _, dir := range game.Directions {
+		p := wall.Add(dir.Delta())
+		if w.Grid[p].Kind == game.Unknown {
+			n.loadCell(w, p)
+		}
+	}
+}
+
 func (n *FlatNav) distance(i int) int32 {
-	if i >= 0 && n.seenGen[i] == n.gen && n.dist[i] <= n.settledThrough {
-		return n.dist[i]
+	if i >= 0 {
+		if d := -n.dist[i] - 1; d >= 0 && d <= n.settledThrough {
+			return d
+		}
 	}
 	return unreachable
 }
@@ -271,7 +301,7 @@ func (n *FlatNav) sources(w *game.World) {
 	n.goals = n.goals[:0]
 	if len(w.Confirmed) > 0 {
 		n.goals = append(n.goals, w.Confirmed...)
-		for _, p := range w.ExitProbes() {
+		for _, p := range w.ArenaExitProbes() {
 			if _, tried := w.Visits[p]; !tried && w.Grid[p].Kind == game.Floor {
 				n.goals = append(n.goals, p)
 			}
@@ -288,7 +318,7 @@ func (n *FlatNav) sources(w *game.World) {
 	}
 }
 
-func (n *FlatNav) entryCost(i int) int32 { return int32(n.cost[i] &^ spawnFlag) }
+func (n *FlatNav) entryCost(i int) int32 { return n.cost[i] &^ spawnFlag }
 
 // All reverse edges leaving i charge the same forward entry cost, cost[i].
 // Schedule its offer to all predecessors at dist[i]+cost[i]. Dial extracts
@@ -315,14 +345,10 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 	}
 	n.cached = false
 	n.gen++
-	if n.gen == 0 || n.gen == blockedStamp {
-		for i, cost := range n.cost {
-			if cost != 0 {
-				n.seenGen[i] = 0
-			}
-		}
+	if n.gen == 0 {
 		n.gen = 1
 	}
+	copy(n.dist, n.cost)
 	for i := range n.buckets {
 		n.buckets[i] = n.buckets[i][:0]
 	}
@@ -330,10 +356,10 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 	queued := 0
 	for _, p := range n.goals {
 		i := n.index(p)
-		if i < 0 || n.seenGen[i] >= n.gen {
+		if i < 0 || n.dist[i] <= 0 {
 			continue
 		}
-		n.dist[i], n.seenGen[i] = 0, n.gen
+		n.dist[i] = -1
 		b := n.entryCost(i) & (bucketCount - 1)
 		n.buckets[b] = append(n.buckets[b], int32(i))
 		queued++
@@ -350,7 +376,7 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 		limit = localRadius * floorCost
 	}
 	offsets := [4]int{-n.stride, 1, n.stride, -1}
-	gen, seen, dist, cost := n.gen, n.seenGen, n.dist, n.cost
+	dist := n.dist
 	for current := int32(1); queued > 0 && current <= limit; current++ {
 		if current&63 == 0 && ctx.Err() != nil {
 			return
@@ -382,12 +408,12 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 			}
 			for _, step := range steps {
 				j := i + step
-				if seen[j] >= gen {
+				weight := dist[j]
+				if weight <= 0 {
 					continue
-				} // Includes the blocked halo and walls.
-				seen[j], dist[j] = gen, current
+				}
+				dist[j] = -current - 1
 				v := int32(j)
-				weight := cost[j]
 				switch weight {
 				case fogCost:
 					fog = append(fog, v)
@@ -400,7 +426,7 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 						v = ^v
 						weight &^= spawnFlag
 					}
-					dest := (current + int32(weight)) & (bucketCount - 1)
+					dest := (current + weight) & (bucketCount - 1)
 					n.buckets[dest] = append(n.buckets[dest], v)
 				}
 				queued++
@@ -411,7 +437,7 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 		if len(n.mouseCells) > 0 {
 			waiting := n.mouseCells[:0]
 			for _, i := range n.mouseCells {
-				if i < 0 || seen[i] != gen {
+				if i < 0 || dist[i] >= 0 {
 					waiting = append(waiting, i)
 				}
 			}

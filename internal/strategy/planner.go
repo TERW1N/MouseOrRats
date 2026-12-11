@@ -11,12 +11,16 @@ import (
 )
 
 type Planner struct {
+	routes map[string]*routeState
+	round  string
+	trip   int
 	nav    FlatNav
 	local  []localSearch
 	bypass localSearch
 }
 
 type job struct {
+	route            *routeState
 	mouse            game.Mouse
 	search           *localSearch
 	spawn, returning bool
@@ -26,6 +30,7 @@ type job struct {
 }
 
 type dispatch struct {
+	routes  map[string]*routeState
 	w       *game.World
 	cfg     game.Config
 	nav     *FlatNav
@@ -40,6 +45,8 @@ type dispatch struct {
 func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) game.TickDecision {
 	d := dispatch{w: w, cfg: cfg, nav: &p.nav, bypass: &p.bypass, ends: make(map[game.Point]string), targets: make(map[game.Point]bool),
 		result: game.TickDecision{Command: game.Command{RoundID: w.RoundID, TurnNo: w.TurnNo, Mice: []game.MouseAction{}}, Goals: make(map[string]game.Goal)}}
+	p.syncRoutes(w)
+	d.routes = p.routes
 	if len(w.Mice) == 0 {
 		return d.result
 	}
@@ -77,12 +84,12 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 			continue
 		}
 		cargo += m.Pocket.Coins
-		j := job{mouse: m, search: &p.local[i], spawn: w.Grid[m.Position].Kind == game.Spawn && m.ImmunityTurns == 0}
+		j := job{route: p.routes[m.ID], mouse: m, search: &p.local[i], spawn: w.Grid[m.Position].Kind == game.Spawn && m.ImmunityTurns == 0}
 		cost := p.nav.distance(p.nav.index(m.Position))
 		travel := 0.0
 		if cost < unreachable {
 			travel = float64(cost) / float64(floorCost*max(1, m.Speed))
-			longest = max(longest, int(math.Ceil(travel)))
+			longest = max(longest, int(math.Ceil(travel))+max(0, w.TurnNo-j.route.progressTurn-10))
 		}
 		threshold := cfg.CarryThreshold
 		if m.Equipment.Belt > 0 {
@@ -93,12 +100,15 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 		hard := w.BallDangerHard[m.Position]
 		escape := len(fallback.Mice[len(d.jobs)].Path) > 0
 		j.action, j.mode = defend(m, d.w.DashHits[m.Position], hard, escape)
-		defending = defending || hard > 0 && m.Equipment.Cap == 0
+		if w.BallParking[m.Position] > 0 && m.Equipment.Cap == 0 && escape {
+			j.action, j.mode = game.MouseAction{}, ""
+		}
+		defending = defending || game.BallDamage(hard, m.Equipment.Cap) > 0
 		if j.mode != "" {
 			j.target = m.Position
 			defending = true
 		} else {
-			j.search.build(&p.nav, m, localRadius, false, false)
+			j.search.build(&p.nav, m, localRadius, false, false, d.trailPenalty(m))
 		}
 		d.jobs = append(d.jobs, j)
 	}
@@ -106,7 +116,7 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 		return fallback
 	}
 	e, k := w.Expedition, len(d.jobs)
-	if !defending && cfg.EnableRecall && k > 0 && k <= 3 && k < cfg.RecallThreshold && len(w.Confirmed) > 0 && e.Rate > 0 &&
+	if !defending && cfg.EnableRecall && k > 0 && k <= 2 && k < cfg.RecallThreshold && len(w.Confirmed) > 0 && e.Rate > 0 &&
 		e.Completed > 0 && !w.RoundEndAt.IsZero() && w.TurnsRemaining() >= 5+int(math.Ceil(e.AverageTurns)) &&
 		e.Rate*float64(longest) > float64(15*cargo+k)+0.005*float64(e.Score*k) {
 		d.result.Recall = true
@@ -118,6 +128,8 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 	d.matchNearby(true)
 	d.matchNearby(false)
 	d.allocateLoot()
+	d.escortCouriers()
+	d.assignBranches()
 	for i := range d.jobs {
 		if ctx.Err() != nil {
 			return fallback
@@ -159,10 +171,7 @@ func defend(m game.Mouse, hits [4]int, hardBallHits int, hasSafeEscape bool) (ga
 		hits = [4]int{}
 	}
 	enemyDmg := incoming(hits, m.Facing, m.Equipment.Armor > 0)
-	ballDmg := 0
-	if m.Equipment.Cap == 0 {
-		ballDmg = 75 * hardBallHits
-	}
+	ballDmg := game.BallDamage(hardBallHits, m.Equipment.Cap)
 	standDmg := enemyDmg + ballDmg
 	if standDmg >= m.HP {
 		for k := 1; k <= min(2, m.Pocket.Cheese); k++ {
@@ -198,8 +207,28 @@ func defend(m game.Mouse, hits [4]int, hardBallHits int, hasSafeEscape bool) (ga
 
 func (d *dispatch) free(m game.Mouse, p game.Point) bool {
 	id := d.ends[p]
+	if r := d.routes[m.ID]; r != nil && p != m.Position && r.blocked[p] > d.w.TurnNo {
+		return false
+	}
 	avoidDash := m.Pocket.Coins >= 2 || m.Equipment.Cap == 0 && d.w.BallDangerHard[m.Position] > 0
-	return (id == "" || id == m.ID) && !d.w.Hazard(p, m.Equipment.Cap) && (!avoidDash || m.ImmunityTurns > 0 || !d.w.DashDanger[p])
+	if id != "" && id != m.ID || d.w.Hazard(p, m.Equipment.Cap) {
+		return false
+	}
+	if !avoidDash || m.ImmunityTurns > 0 || !d.w.DashDanger[p] {
+		return true
+	}
+	r := d.routes[m.ID]
+	if r == nil || r.escapeUntil <= d.w.TurnNo {
+		return false
+	}
+	// A threatened landing can break a repeated collision if its damage
+	// is survivable. The prefix scorer checks the actual arrival facing.
+	for _, dir := range game.Directions {
+		if incoming(d.w.DashHits[p], dir, m.Equipment.Armor > 0) < m.HP {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *dispatch) claim(j *job, mode string, p game.Point) {
@@ -282,6 +311,7 @@ func (d *dispatch) matchNearby(spawn bool) {
 }
 
 type lootClaim struct {
+	urgency      int
 	mouse, steps int
 	p            game.Point
 	score        float64
@@ -300,7 +330,7 @@ func (d *dispatch) allocateLoot() {
 	var claims []lootClaim
 	for i := range d.jobs {
 		j := &d.jobs[i]
-		if j.mode != "" || j.spawn || j.returning {
+		if j.mode != "" || j.spawn || j.returning && (j.mouse.Pocket.Cheese >= 2 || j.mouse.Equipment.Cap > 0) {
 			continue
 		}
 		consider := func(p game.Point) {
@@ -311,9 +341,32 @@ func (d *dispatch) allocateLoot() {
 			if !ok {
 				return
 			}
+			loot := d.w.Loot[p]
+			reserve := j.mouse.Pocket.Cheese == 0 && j.mouse.Equipment.Cap == 0 &&
+				((loot.Cheese > 0 || loot.Cap > 0) && detour <= 8 || unknownBag(loot) && detour <= 4)
+			reserve = reserve || j.mouse.Equipment.Cap == 0 && j.mouse.Pocket.Cheese == 1 && loot.Cheese > 0 && detour <= 2
+			if (j.returning || j.route != nil && j.route.skipLootUntil > d.w.TurnNo) && !(reserve || needsSupplies(j.mouse) && survivalLoot(d.w.Loot[p], detour)) {
+				return
+			}
 			value := d.lootValue(j.mouse, p, detour)
 			if value > 0 {
-				claims = append(claims, lootClaim{i, j.search.steps(p), p, value / max(1, detour+1)})
+				steps := j.search.steps(p)
+				l := d.w.Loot[p]
+				urgency := 0
+				if reserve {
+					urgency = 1
+				}
+				if needsSupplies(j.mouse) && survivalLoot(l, detour) {
+					urgency = 2
+					if l.Cheese > 0 || l.Cap > 0 {
+						urgency = 3
+					}
+				}
+				price := max(1, detour+1) + float64(steps)/10
+				if !scout(j.mouse) && d.cfg.UnwalkedPenalty > 0 {
+					price += 0.5 * float64(j.search.trailCost[j.search.slot(p)]) / float64(d.cfg.UnwalkedPenalty)
+				}
+				claims = append(claims, lootClaim{urgency, i, steps, p, value / price})
 			}
 		}
 		if len(d.w.Loot) < j.search.count {
@@ -330,6 +383,9 @@ func (d *dispatch) allocateLoot() {
 		}
 	}
 	slices.SortFunc(claims, func(a, b lootClaim) int {
+		if k := cmp.Compare(b.urgency, a.urgency); k != 0 {
+			return k
+		}
 		if k := cmp.Compare(b.score, a.score); k != 0 {
 			return k
 		}
@@ -373,9 +429,19 @@ func (d *dispatch) lootValue(m game.Mouse, p game.Point, detour float64) float64
 	if m.Equipment.Belt > 0 {
 		coins, cheese = 7, 4
 	}
+	wounded := needsSupplies(m)
+	if wounded && !survivalLoot(l, detour) && detour > 0 && !d.w.OwnSafe[p] {
+		return 0
+	}
 	if l.Bag {
 		eligible := m.Equipment.Boots == 0 && detour <= 14 || m.Equipment.Boots > 0 && detour <= 6 &&
 			(m.Equipment.Belt == 0 || m.Equipment.Cap == 0 || m.Equipment.Armor == 0 || m.Pocket.Coins < coins)
+		if wounded && (l.Cap > 0 || unknownBag(l)) && detour <= 12 {
+			eligible = true
+		}
+		if wounded && !confirmed && detour > 12 && l.Boots == 0 {
+			eligible = false
+		}
 		if eligible {
 			v += w.Bag
 		} else if l.Loose != nil {
@@ -385,18 +451,31 @@ func (d *dispatch) lootValue(m game.Mouse, p game.Point, detour float64) float64
 		}
 	}
 	if confirmed || detour <= 4 {
-		v += w.Coins * float64(min(l.Coins, max(0, coins-m.Pocket.Coins)))
+		threshold := d.cfg.CarryThreshold
+		if m.Equipment.Belt > 0 {
+			threshold = d.cfg.BeltCarryThreshold
+		}
+		full := m.Pocket.Coins >= threshold || m.Pocket.Coins >= 3 && m.HP <= 50 && m.Equipment.Cap == 0
+		if confirmed || !full || detour <= 0 || d.w.OwnSafe[p] {
+			v += w.Coins * float64(min(l.Coins, max(0, coins-m.Pocket.Coins)))
+		}
 		if l.Belt > 0 && m.Equipment.Belt == 0 {
 			v += w.Belt
 		}
 		if l.Armor > 0 && m.Equipment.Armor == 0 {
 			v += w.Armor
 		}
-		if l.Cap > 0 && m.Equipment.Cap == 0 {
-			v += w.Cap
-		}
 	}
-	if confirmed || detour <= 8 && (m.HP <= 75 || m.Pocket.Cheese == 0) {
+	if l.Cap > 0 && m.Equipment.Cap == 0 && (confirmed || detour <= 4 || wounded && detour <= 12) {
+		v += w.Cap
+	}
+	if wounded && detour <= 16 {
+		boost := 2.5
+		if m.Pocket.Coins >= 2 {
+			boost = 4
+		}
+		v += boost * w.Cheese * float64(min(l.Cheese, cheese-m.Pocket.Cheese))
+	} else if confirmed || detour <= 8 && (m.HP <= 75 || m.Pocket.Cheese == 0) {
 		v += w.Cheese * float64(min(l.Cheese, max(0, cheese-m.Pocket.Cheese)))
 	}
 	if l.Boots > 0 && m.Equipment.Boots == 0 && (confirmed || detour <= 20) {
@@ -443,7 +522,7 @@ func (d *dispatch) farLanding(m game.Mouse) (game.Point, bool) {
 		if next < 0 {
 			return game.Point{}, false
 		}
-		i, cost = next, n.dist[next]
+		i, cost = next, n.distance(next)
 	}
 	source := n.point(i)
 	lo, hi := game.ExitBounds(n.goals)
@@ -528,22 +607,23 @@ func (d *dispatch) destination(j *job) {
 		return
 	}
 	j.mode, j.target = "search center", n.center
-	if m.Position.Dist(n.center) > m.Speed+game.ExitSize {
+	if m.Position.Dist(n.center) > localRadius {
 		return
 	}
-	// Evacuation is tested at the endpoint. Inside the zero-distance square
-	// prefer the center, then its nearest still-untested neighbours.
-	d.bypass.build(n, m, localRadius, true, false)
+	// Choose an actual reachable landing in the exit square. When a wall
+	// separates the mouse from the square, follow the topology field around it.
 	best, fewest := math.MaxInt, math.MaxInt
-	for _, id := range d.bypass.order[1:d.bypass.count] {
-		p := d.bypass.point(int(id))
-		if _, tried := d.w.Visits[p]; tried || d.targets[p] || !d.free(m, p) {
+	for _, target := range n.goals {
+		if _, tried := d.w.Visits[target]; tried || d.targets[target] || !d.free(m, target) {
 			continue
 		}
-		steps := int(d.bypass.localDist[id])
-		dist := p.Dist(n.center)
+		steps := j.search.steps(target)
+		if steps < 1 {
+			continue
+		}
+		dist := target.Dist(n.center)
 		if dist < best || dist == best && steps < fewest {
-			j.target, best, fewest = p, dist, steps
+			j.target, best, fewest = target, dist, steps
 		}
 	}
 	if best != math.MaxInt {
@@ -557,8 +637,11 @@ func (d *dispatch) safePath(j *job, path []game.Point) bool {
 	if len(path) == 0 || !d.free(j.mouse, path[len(path)-1]) {
 		return false
 	}
+	if game.BallDamage(d.w.BallContacts(j.mouse.Position, path), j.mouse.Equipment.Cap) > 0 {
+		return false
+	}
 	for i, p := range path {
-		if d.w.Hazard(p, j.mouse.Equipment.Cap) || i+1 < len(path) && d.w.Grid[p].Kind == game.Unknown {
+		if d.w.StepHazard(p, j.mouse.Equipment.Cap) || i+1 < len(path) && d.w.Grid[p].Kind == game.Unknown {
 			return false
 		}
 	}
@@ -594,6 +677,7 @@ func (d *dispatch) move(index int) {
 	}
 	delete(d.ends, m.Position)
 	d.ends[end] = m.ID
+	j.route.triedLanding = end
 	j.action.ID = m.ID
 	d.result.Mice = append(d.result.Mice, j.action)
 	d.result.Goals[m.ID] = game.Goal{Mode: j.mode, Target: j.target}

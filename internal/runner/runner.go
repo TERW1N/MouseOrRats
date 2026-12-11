@@ -57,8 +57,13 @@ func scheduleFrom(r api.RoundsResp, received time.Time) schedule {
 	}
 	return s
 }
+
+const plannerBudget = 350 * time.Millisecond
+const logReserve = 750 * time.Millisecond
+const earlyLogTimeout = 250 * time.Millisecond
+
 func decide(ctx context.Context, p game.Planner, w *game.World, cfg game.Config) (game.TickDecision, []string) {
-	budget, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	budget, cancel := context.WithTimeout(ctx, plannerBudget)
 	defer cancel()
 	d := p.Decide(budget, w, cfg)
 	d, notes := rules.ValidateAndSanitize(w, d)
@@ -147,6 +152,19 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 	}
 	saved := known
 	base := strings.TrimRight(r.BaseURL, "/")
+	saveExit := func(hadConfirmed bool) {
+		w := &t.World
+		if len(w.Confirmed) > 0 || hadConfirmed {
+			known = knownExit{BaseURL: base, MapSize: w.MapSize(), MapScaleHint: w.Estimate.Radius, ConfirmedCells: slices.Clone(w.Confirmed)}
+		}
+		if !known.equal(saved) {
+			if err := writeKnownExit(exitPath, known); err != nil {
+				r.Log.Printf("save known exit: %v", err)
+			} else {
+				saved = known
+			}
+		}
+	}
 	var sched schedule
 	var refresh time.Time
 	for ctx.Err() == nil {
@@ -235,6 +253,11 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 		}
 		received := receivedAt(raw)
 		if t.World.RoundID == id && t.World.TurnNo >= turn {
+			if t.World.TurnNo == turn {
+				hadConfirmed := len(t.World.Confirmed) > 0
+				t.Update(s, received.Add(sched.offset), t.World.RoundEndAt, r.Config.Value)
+				saveExit(hadConfirmed)
+			}
 			if err := sleepAfterTurn(ctx, received, s.NextTurnIn); err != nil {
 				return err
 			}
@@ -249,10 +272,56 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 			end = time.Time{}
 		}
 		hadConfirmed := len(t.World.Confirmed) > 0
-		wantLogs = t.Update(s, received.Add(sched.offset), end, cfg) || wantLogs
+		early := game.EarlyLogs(t.World.Snapshot, s)
+		wantLogs = t.Update(s, received.Add(sched.offset), end, cfg) || wantLogs || early || slices.ContainsFunc(s.Moves, moveNeedsLogs)
 		for _, m := range s.Moves {
 			if m.Reason == "invalid" {
 				live.invalidMoves++
+			}
+		}
+		pollLogs := func(logCtx context.Context) error {
+			logs, exchange, e := r.API.GetLogs(logCtx)
+			if err := appendHTTP(record.Exchange("logs", id, turn, exchange, e)); err != nil {
+				return err
+			}
+			if e == nil {
+				t.ApplyLogs(logs)
+				wantLogs = t.PendingDisappearances() > 0
+			} else {
+				r.Log.Printf("logs: %v", e)
+			}
+			return nil
+		}
+		polled := false
+		if early {
+			rtt := raw.Latency
+			if rounds != nil {
+				rtt = max(rtt, time.Duration(rounds.LatencyMs*float64(time.Millisecond)))
+			}
+			deadline := received.Add(time.Duration(s.NextTurnIn*float64(time.Second)) - plannerBudget - rtt)
+			if taskEnd, ok := ctx.Deadline(); ok {
+				deadline = minTime(deadline, taskEnd.Add(-plannerBudget-rtt))
+			}
+			if !end.IsZero() {
+				deadline = minTime(deadline, end.Add(-sched.offset-plannerBudget-rtt))
+			}
+			if quota, ok := r.API.(interface{ PreMoveLogDelay() time.Duration }); ok {
+				if delay := quota.PreMoveLogDelay(); time.Until(deadline) >= logReserve+delay {
+					if delay > 0 {
+						if err := sleep(ctx, delay); err != nil {
+							return err
+						}
+					}
+					if time.Until(deadline) >= logReserve && quota.PreMoveLogDelay() == 0 {
+						short, cancel := context.WithTimeout(ctx, earlyLogTimeout)
+						err := pollLogs(short)
+						cancel()
+						if err != nil {
+							return err
+						}
+						polled = true
+					}
+				}
 			}
 		}
 		d, notes := decide(ctx, r.Planner, &t.World, cfg)
@@ -272,30 +341,13 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 			r.Log.Printf("move [%d]: %v", turn, moveErr)
 			notes = append(notes, moveErr.Error())
 		}
-		wantLogs = wantLogs || slices.ContainsFunc(s.Moves, moveNeedsLogs)
-		if wantLogs && ctx.Err() == nil {
-			logs, exchange, e := r.API.GetLogs(ctx)
-			if err := appendHTTP(record.Exchange("logs", id, turn, exchange, e)); err != nil {
+		if wantLogs && !polled && ctx.Err() == nil {
+			if err := pollLogs(ctx); err != nil {
 				return err
-			}
-			if e == nil {
-				t.ApplyLogs(logs)
-				wantLogs = t.PendingDisappearances() > 0
-			} else {
-				r.Log.Printf("logs: %v", e)
 			}
 		}
 		w := &t.World
-		if len(w.Confirmed) > 0 || hadConfirmed {
-			known = knownExit{BaseURL: base, MapSize: w.MapSize(), MapScaleHint: w.Estimate.Radius, ConfirmedCells: slices.Clone(w.Confirmed)}
-		}
-		if !known.equal(saved) {
-			if err := writeKnownExit(exitPath, known); err != nil {
-				r.Log.Printf("save known exit: %v", err)
-			} else {
-				saved = known
-			}
-		}
+		saveExit(hadConfirmed)
 		e := record.Entry{Kind: "tick_summary", TS: time.Now(), RoundID: id, TurnNo: turn, LatencyMs: float64(raw.Latency) / float64(time.Millisecond),
 			Debug: &record.Debug{Goals: d.Goals, Estimate: w.Estimate, Candidates: w.Candidates, Confirmed: w.Confirmed, Spawns: t.Spawns, Expedition: w.Expedition, Warnings: notes}}
 		if err := r.Recorder.Append(e); err != nil {
@@ -320,19 +372,7 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 	return ctx.Err()
 }
 
-func moveNeedsLogs(m game.MoveResult) bool {
-	if m.Action == "recall" {
-		return true
-	}
-	switch m.Reason {
-	case "invalid", "trap", "teleport", "dead", "recalled":
-		return true
-	case "wall", "border", "spawn", "collision":
-		return false
-	default:
-		return !m.Completed && m.Steps < m.Requested
-	}
-}
+func moveNeedsLogs(m game.MoveResult) bool { return game.MoveNeedsLogs(m) }
 
 func minTime(a, b time.Time) time.Time {
 	if a.Before(b) {

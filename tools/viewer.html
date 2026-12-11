@@ -469,7 +469,8 @@ li+li {
             <span style="--dot:#f6c66e">Монеты</span>
             <span style="--dot:#708997">Стены</span>
             <span style="--dot:#7b77bd">Спавн</span>
-            <span style="--dot:#eda9ff">Центр / выход</span>
+            <span style="--dot:#eda9ff">Оценка центра</span>
+            <span style="--dot:#b5ff64">Клетки выхода</span>
             <span style="--dot:#ff947b">Ловушки</span>
           </div>
         </section>
@@ -492,64 +493,101 @@ function blank() {
     grid: new Map(),
     loot: new Map(),
     traps: new Map(),
+    seenLogs: new Set(),
+    arenaTimes: [],
     spawns: new Map(),
+    evacuationCells: new Map(),
     confirmed: [],
     candidates: [],
     estimate: null
   };
 }
+// Offline files and live chunks use the same exchange decoder and round keys.
+function ingestExchange(r, byTurn, ordered) {
+  const a = r.rawResp;
+  const good = r.httpStatus >= 200 && r.httpStatus < 300 && !r.parseErr && !r.debug?.error;
+  const arena = r.kind === "arena" && good && typeof a?.roundId === "string";
+  const id = arena ? a.roundId : r.roundId, turn = arena ? a.turnNo : r.turnNo;
+  if (id == null || turn == null) return;
+  const k = JSON.stringify([id, turn]);
+  if (!byTurn.has(k))
+    byTurn.set(k, {id, turn, keys: new Set(), warnings: [], paths: [], debug: {}, logs: []});
+  const f = byTurn.get(k);
+  for (const u of r.unknownKeys || []) f.keys.add(u);
+  if (r.parseErr) f.warnings.push(r.kind + " · " + r.parseErr);
+  if (r.debug?.error) f.warnings.push(r.kind + " · " + r.debug.error);
+  if (arena) {
+    if (!f.arena) ordered.push(f);
+    if (f.arena?.evacuationCells?.length) {
+      const exits = new Map(f.arena.evacuationCells.map(p => [key(p), p]));
+      for (const p of a.evacuationCells || []) exits.set(key(p), p);
+      f.arena = {...a, evacuationCells: [...exits.values()]};
+    } else {
+      f.arena = a;
+    }
+    f.ts = Date.parse(r.ts);
+    f.rtt = r.latencyMs;
+  } else if (r.kind === "logs" && good && Array.isArray(a)) {
+    f.logs.push(...a);
+  } else if (r.kind === "move" && r.rawReq?.mice) {
+    f.paths = r.rawReq.mice;
+  } else if (r.kind === "tick_summary") {
+    f.debug = r.debug || {};
+    f.warnings.push(...(f.debug.warnings || []));
+  }
+  return f;
+}
+
 function readFrames(text) {
   const byTurn = new Map(), ordered = [];
   let lineNo = 0;
   for (const line of text.split(/\r?\n/)) {
     lineNo++;
-    if (!line.trim())
-      continue;
+    if (!line.trim()) continue;
     let r;
-    try {
-      r = JSON.parse(line)
-    } catch {
-      throw Error("Ошибка JSON в строке " + lineNo)
-    }
-    const a = r.rawResp,
-          good = r.httpStatus >= 200 && r.httpStatus < 300 && !r.parseErr && !r.debug?.error;
-    const arena =
-        r.kind === "arena" && good && a && typeof a === "object" && typeof a.roundId === "string";
-    const id = arena ? a.roundId : r.roundId, turn = arena ? a.turnNo : r.turnNo;
-    const k = JSON.stringify([id, turn]);
-    if (!byTurn.has(k))
-      byTurn.set(k, {id, turn, keys: new Set(), warnings: [], paths: [], debug: {}});
-    const f = byTurn.get(k);
-    for (const u of r.unknownKeys || [])
-      f.keys.add(u);
-    if (r.parseErr)
-      f.warnings.push(r.kind + " · " + r.parseErr);
-    if (r.debug?.error)
-      f.warnings.push(r.kind + " · " + r.debug.error);
-    if (arena) {
-      if (!f.arena)
-        ordered.push(f);
-      f.arena = a;
-      f.ts = Date.parse(r.ts);
-      f.rtt = r.latencyMs
-    }
-    if (r.kind === "move" && r.rawReq?.mice)
-      f.paths = r.rawReq.mice;
-    if (r.kind === "tick_summary") {
-      f.debug = r.debug || {};
-      f.warnings.push(...(f.debug.warnings || []))
-    }
+    try { r = JSON.parse(line); }
+    catch { throw Error("Ошибка JSON в строке " + lineNo); }
+    ingestExchange(r, byTurn, ordered);
   }
-  if (!ordered.length)
-    throw Error("В файле нет успешных снимков arena");
+  if (!ordered.length) throw Error("В файле нет успешных снимков arena");
   return ordered;
 }
+
+function applyLogTraps(f, m) {
+  for (const l of f.logs) {
+    const msg = l?.message;
+    if (typeof msg !== "string") continue;
+    const k = JSON.stringify([l.time, msg]);
+    if (m.seenLogs.has(k)) continue;
+    m.seenLogs.add(k);
+    const match = /\b(hatch(?: trap)? at|teleported)\s*\[\s*(-?\d+)(?:\s*,\s*|\s+)(-?\d+)\s*\]/i.exec(msg);
+    if (!match) continue;
+    const p = [Number(match[2]), Number(match[3])], type = /^teleported$/i.test(match[1]) ? "teleport" : "hatch";
+    const ts = Date.parse(l.time);
+    const observed = m.arenaTimes.find(a => a.ts >= ts);
+    const again = (observed ? observed.turn : f.turn) + 5;
+    if (!m.traps.has(key(p)) || again >= m.traps.get(key(p)).again)
+      m.traps.set(key(p), {p, type, again});
+  }
+}
+
+function rememberEvacuationCells(f, m) {
+  for (const p of f.arena.evacuationCells || []) {
+    const k = key(p);
+    m.evacuationCells.set(k, p);
+    if (!m.grid.has(k) || m.grid.get(k).t <= f.turn)
+      m.grid.set(k, {p, wall: false, t: f.turn});
+  }
+}
+
 function accumulate(f) {
   if (priorRound !== f.id) {
     memory = blank();
     priorRound = f.id
   }
   const a = f.arena, t = f.turn, m = memory;
+  m.arenaTimes.push({turn: t, ts: f.ts + (f.rtt || 0)});
+  applyLogTraps(f, m);
   for (const p of a.cells || []) {
     m.grid.set(key(p), {p, wall: false, t});
     m.loot.delete(key(p))
@@ -558,6 +596,7 @@ function accumulate(f) {
     m.grid.set(key(p), {p, wall: true, t});
     m.loot.delete(key(p))
   }
+  rememberEvacuationCells(f, m);
   const fresh = new Map();
   function add(p, mark, color) {
     const k = key(p);
@@ -596,6 +635,11 @@ function accumulate(f) {
     m.candidates = f.debug.candidates || []
   }
 }
+function knownExits(m) {
+  const cells = new Map(m.evacuationCells);
+  for (const p of m.confirmed) cells.set(key(p), p);
+  return [...cells.values()];
+}
 function table(id, entries) {
   const box = el(id);
   box.replaceChildren();
@@ -621,7 +665,8 @@ function list(id, rows) {
 function sidebar(f) {
   const a = f?.arena || {}, s = f?.debug.expedition || {}, goals = f?.debug.goals || {};
   const pos = p => p ? "[" + p.join(", ") + "]" : "—";
-  const exit = memory?.confirmed.length ? memory.confirmed.map(pos).join(" ") :
+  const confirmed = memory ? knownExits(memory) : [];
+  const exit = confirmed.length ? confirmed.map(pos).join(" ") :
       memory?.candidates.length         ? "? " + memory.candidates.map(pos).join(" ") :
                                           "—";
   table("state", [
@@ -763,8 +808,11 @@ function draw() {
     ring(m.estimate.center, "#eda9ff", "+");
   for (const p of m.candidates)
     ring(p, "#eeb5ed", "?");
-  for (const p of m.confirmed)
-    ring(p, "#f3c8ff", "◎");
+  for (const p of knownExits(m)) {
+    if (m.evacuationCells.has(key(p)))
+      tile(p, "#80c849", 1);
+    ring(p, "#b5ff64", "◎");
+  }
   for (const {p, marks, t} of m.loot.values()) {
     if (!onscreen(p))
       continue;
@@ -841,8 +889,10 @@ function center() {
   if (!a)
     return;
   const group = (a.mice || []).map(m => m.position);
-  if (!group.length)
-    group.push(...(memory.confirmed.length ? memory.confirmed : (a.cells || []).slice(0, 1)));
+  if (!group.length) {
+    const exits = knownExits(memory);
+    group.push(...(exits.length ? exits : (a.cells || []).slice(0, 1)));
+  }
   if (group.length) {
     const xs = group.map(p => p[0]), ys = group.map(p => p[1]);
     cx = (Math.min(...xs) + Math.max(...xs)) / 2;

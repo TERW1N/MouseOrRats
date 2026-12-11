@@ -8,6 +8,9 @@ import (
 	"datsescape/internal/game"
 	"datsescape/internal/record"
 	"datsescape/internal/rules"
+	controlrules "datsescape/internal/sim/v11/rules"
+	controlplanner "datsescape/internal/sim/v11/strategy"
+	controlworld "datsescape/internal/sim/v11/world"
 	"datsescape/internal/strategy"
 	"datsescape/internal/world"
 )
@@ -55,6 +58,9 @@ func (e *Engine) Snapshot(ti int) game.Snapshot {
 			continue
 		}
 		s.Cells = append(s.Cells, p)
+		if e.board.exit(p) {
+			s.EvacuationCells = append(s.EvacuationCells, p)
+		}
 		if v, ok := e.board.loose[p]; ok {
 			for range v.Coins {
 				s.Coins = append(s.Coins, game.LootStack{p[0], p[1], 1})
@@ -98,10 +104,17 @@ func (e *Engine) Snapshot(ti int) game.Snapshot {
 	return s
 }
 
+type controlBot struct {
+	tracker controlworld.Tracker
+	planner controlplanner.Planner
+}
+
 type bot struct {
-	cfg     game.Config
-	tracker world.Tracker
-	planner strategy.Planner
+	control              *controlBot
+	pendingLogs, preLogs bool
+	cfg                  game.Config
+	tracker              world.Tracker
+	planner              strategy.Planner
 }
 
 // Baseline priors describe the 911 map. Scale them on other synthetic boards,
@@ -118,19 +131,32 @@ func boardConfig(cfg game.Config, diameter int) game.Config {
 	return cfg
 }
 func (b *bot) decide(ctx context.Context, e *Engine, ti int, s game.Snapshot) (game.TickDecision, []string, bool) {
-	wantLogs := b.tracker.Update(s, virtualTime(e.turn), virtualTime(e.last+1), b.cfg)
-	// A teleport may change neither HP nor the roster and omit trapEvents.
-	for _, m := range s.Moves {
-		if m.Reason == "teleport" || m.Reason == "trap" {
-			wantLogs = true
+	now, end := virtualTime(e.turn), virtualTime(e.last+1)
+	postTrigger := slices.ContainsFunc(s.Moves, game.MoveNeedsLogs)
+	logs := e.teams[ti].logs
+	b.preLogs = false
+	if c := b.control; c != nil {
+		want := c.tracker.Update(s, now, end, b.cfg) || b.pendingLogs || postTrigger
+		d, notes := controlrules.ValidateAndSanitize(&c.tracker.World, c.planner.Decide(ctx, &c.tracker.World, b.cfg))
+		c.tracker.Remember(d.Command)
+		if want {
+			c.tracker.ApplyLogs(logs)
 		}
+		b.pendingLogs = c.tracker.PendingDisappearances() > 0
+		return d, notes, want
 	}
-	if wantLogs {
-		b.tracker.ApplyLogs(e.teams[ti].logs)
+	b.preLogs = game.EarlyLogs(b.tracker.World.Snapshot, s)
+	want := b.tracker.Update(s, now, end, b.cfg) || b.pendingLogs || postTrigger || b.preLogs
+	if b.preLogs {
+		b.tracker.ApplyLogs(logs)
 	}
 	d, notes := rules.ValidateAndSanitize(&b.tracker.World, b.planner.Decide(ctx, &b.tracker.World, b.cfg))
 	b.tracker.Remember(d.Command)
-	return d, notes, wantLogs
+	if want && !b.preLogs {
+		b.tracker.ApplyLogs(logs)
+	}
+	b.pendingLogs = b.tracker.PendingDisappearances() > 0
+	return d, notes, want
 }
 
 func wireArena(s game.Snapshot) any {
@@ -166,7 +192,7 @@ func recordTurn(enc *json.Encoder, s game.Snapshot, d game.TickDecision, notes [
 	if err := writeExchange(enc, s, "arena", nil, wireArena(s), nil); err != nil {
 		return err
 	}
-	if wantLogs {
+	if wantLogs && b.preLogs {
 		if err := writeExchange(enc, s, "logs", nil, t.logs, nil); err != nil {
 			return err
 		}
@@ -176,11 +202,19 @@ func recordTurn(enc *json.Encoder, s game.Snapshot, d game.TickDecision, notes [
 	}{}, nil); err != nil {
 		return err
 	}
+	if wantLogs && !b.preLogs {
+		if err := writeExchange(enc, s, "logs", nil, t.logs, nil); err != nil {
+			return err
+		}
+	}
 	debug := record.Debug{Goals: d.Goals, Warnings: notes}
 	if b != nil {
 		w := &b.tracker.World
-		debug.Estimate = w.Estimate
 		debug.Spawns = b.tracker.Spawns
+		if b.control != nil {
+			w, debug.Spawns = &b.control.tracker.World, b.control.tracker.Spawns
+		}
+		debug.Estimate = w.Estimate
 		debug.Confirmed = w.Confirmed
 		debug.Candidates = w.Candidates
 		debug.Expedition = w.Expedition

@@ -19,7 +19,7 @@ func ValidateAndSanitize(w *game.World, d game.TickDecision) (game.TickDecision,
 			live[m.ID] = m
 		}
 	}
-	if d.Recall && len(live) > 0 && len(live) <= 3 {
+	if d.Recall && len(live) > 0 && len(live) <= 2 {
 		out.Recall = true
 		return out, nil
 	}
@@ -74,13 +74,54 @@ func ValidateAndSanitize(w *game.World, d game.TickDecision) (game.TickDecision,
 		for _, m := range w.Mice {
 			a := actions[m.ID]
 			if losers[m.ID] && len(a.Path) > 0 {
-				a.Path = a.Path[:len(a.Path)-1]
+				a.Path = safeLanding(w, m, a.Path[:len(a.Path)-1])
 				actions[m.ID] = a
 				changed = true
 				warnings = append(warnings, m.ID+": endpoint collision")
 			}
 		}
 		if !changed {
+			break
+		}
+	}
+	// A collision or an omitted command can leave a mouse standing on a
+	// parked ball. Prefer an unoccupied safe landing if waiting is lethal.
+	for _, m := range w.Mice {
+		if m.HP <= 0 || m.Speed <= 0 {
+			continue
+		}
+		a := actions[m.ID]
+		if len(a.Path) != 0 {
+			continue
+		}
+		hits := w.BallContacts(m.Position, nil)
+		if w.BallParking[m.Position] == 0 || m.Equipment.Cap > 0 {
+			if game.BallDamage(hits, m.Equipment.Cap) < min(100, m.HP+50*a.Heal) {
+				continue
+			}
+		}
+		for _, dir := range game.Directions {
+			q := m.Position.Add(dir.Delta())
+			if !w.InBounds(q) || !w.Grid.CanStep(m.Position, q) || w.Hazard(q, m.Equipment.Cap) {
+				continue
+			}
+			occupied := slices.ContainsFunc(w.Mice, func(other game.Mouse) bool { return other.HP > 0 && other.Position == q }) ||
+				slices.ContainsFunc(w.Enemy, func(other game.EnemyMouse) bool { return other.Position == q })
+			if occupied {
+				continue
+			}
+			taken := false
+			for _, other := range actions {
+				if n := len(other.Path); n > 0 && other.Path[n-1] == q {
+					taken = true
+					break
+				}
+			}
+			if taken {
+				continue
+			}
+			actions[m.ID] = game.MouseAction{ID: m.ID, Path: []game.Point{q}, Equip: a.Equip}
+			warnings = append(warnings, m.ID+": unsafe stationary ball contact")
 			break
 		}
 	}
@@ -130,7 +171,7 @@ func sanitize(w *game.World, m game.Mouse, a game.MouseAction) (game.MouseAction
 			reason = "nonadjacent step"
 		case !w.InBounds(p) || !w.Grid.CanStep(from, p):
 			reason = "wall or spawn entry"
-		case w.Hazard(p, m.Equipment.Cap):
+		case w.StepHazard(p, m.Equipment.Cap) || game.BallDamage(w.BallContacts(m.Position, a.Path[:i+1])-w.BallParking[p], m.Equipment.Cap) > 0:
 			reason = "active trap or ball"
 		}
 		if reason != "" {
@@ -140,5 +181,17 @@ func sanitize(w *game.World, m game.Mouse, a game.MouseAction) (game.MouseAction
 		clean.Path = append(clean.Path, p)
 		from = p
 	}
+	land := safeLanding(w, m, clean.Path)
+	if len(land) != len(clean.Path) {
+		warnings = append(warnings, "unsafe ball landing")
+	}
+	clean.Path = land
 	return clean, warnings
+}
+
+func safeLanding(w *game.World, m game.Mouse, path []game.Point) []game.Point {
+	for len(path) > 0 && game.BallDamage(w.BallContacts(m.Position, path), m.Equipment.Cap) > 0 {
+		path = path[:len(path)-1]
+	}
+	return path
 }

@@ -59,7 +59,7 @@ func schemaFor(t reflect.Type) *schema {
 }
 
 // UnknownKeys compares the raw JSON (before DTO fields are discarded) to the
-// wire type, including Snapshot.Size and LootBag.Cap via their JSON tags.
+// wire type. Optional arena fields are discovered from the DTO's JSON tags.
 // Array indices collapse to [] so drift can be grouped across turns.
 func UnknownKeys(raw []byte, dto any) ([]string, error) {
 	var data any

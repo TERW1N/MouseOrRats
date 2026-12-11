@@ -1,0 +1,543 @@
+=== RUN   TestDotenvAndOverrides
+--- PASS: TestDotenvAndOverrides (0.00s)
+=== RUN   TestReplayCLIWithRealSampleWithoutCredentials
+--- PASS: TestReplayCLIWithRealSampleWithoutCredentials (0.07s)
+PASS
+ok  	datsescape/cmd/bot	1.568s
+=== RUN   TestCLI
+--- PASS: TestCLI (0.04s)
+=== RUN   TestCLIValidation
+=== RUN   TestCLIValidation/even_size
+=== RUN   TestCLIValidation/bad_team
+=== RUN   TestCLIValidation/three_configs
+=== RUN   TestCLIValidation/negative_density
+=== RUN   TestCLIValidation/zero_workers
+--- PASS: TestCLIValidation (0.00s)
+    --- PASS: TestCLIValidation/even_size (0.00s)
+    --- PASS: TestCLIValidation/bad_team (0.00s)
+    --- PASS: TestCLIValidation/three_configs (0.00s)
+    --- PASS: TestCLIValidation/negative_density (0.00s)
+    --- PASS: TestCLIValidation/zero_workers (0.00s)
+PASS
+ok  	datsescape/cmd/sim	1.289s
+=== RUN   TestSampleArena
+--- PASS: TestSampleArena (0.00s)
+=== RUN   TestUnknownKeysNestedArrays
+--- PASS: TestUnknownKeysNestedArrays (0.00s)
+=== RUN   TestEnemyWalkedWireAndArena
+--- PASS: TestEnemyWalkedWireAndArena (0.00s)
+=== RUN   TestLimiterBurstRollingWindowAndCancellation
+--- PASS: TestLimiterBurstRollingWindowAndCancellation (0.01s)
+=== RUN   TestAPIExchanges
+--- PASS: TestAPIExchanges (1.00s)
+=== RUN   TestHTTPKeepAlive
+--- PASS: TestHTTPKeepAlive (0.00s)
+=== RUN   TestErrorBodyAndCredentialRedaction
+--- PASS: TestErrorBodyAndCredentialRedaction (0.00s)
+=== RUN   TestMoveReturnsTypedRejection
+--- PASS: TestMoveReturnsTypedRejection (0.00s)
+=== RUN   TestLootStackWireForms
+--- PASS: TestLootStackWireForms (0.00s)
+=== RUN   TestReservePairForLogsAndImmediateMove
+--- PASS: TestReservePairForLogsAndImmediateMove (0.00s)
+PASS
+ok  	datsescape/internal/api	2.269s
+=== RUN   TestConfigReloadKeepsLastValid
+--- PASS: TestConfigReloadKeepsLastValid (0.00s)
+=== RUN   TestShippedConfigAndDirections
+--- PASS: TestShippedConfigAndDirections (0.00s)
+PASS
+ok  	datsescape/internal/game	1.225s
+=== RUN   TestRotationFlushAndLargeLineReplay
+--- PASS: TestRotationFlushAndLargeLineReplay (0.03s)
+PASS
+ok  	datsescape/internal/record	1.266s
+=== RUN   TestBallPassesAndParkingAcrossCommand
+--- PASS: TestBallPassesAndParkingAcrossCommand (0.00s)
+=== RUN   TestRecallRequiresAtMostTwoLive
+--- PASS: TestRecallRequiresAtMostTwoLive (0.00s)
+=== RUN   TestSanitizePath
+=== RUN   TestSanitizePath/diagonal
+=== RUN   TestSanitizePath/gap
+=== RUN   TestSanitizePath/speed
+=== RUN   TestSanitizePath/wall
+=== RUN   TestSanitizePath/foreign_spawn
+=== RUN   TestSanitizePath/active_trap
+--- PASS: TestSanitizePath (0.00s)
+    --- PASS: TestSanitizePath/diagonal (0.00s)
+    --- PASS: TestSanitizePath/gap (0.00s)
+    --- PASS: TestSanitizePath/speed (0.00s)
+    --- PASS: TestSanitizePath/wall (0.00s)
+    --- PASS: TestSanitizePath/foreign_spawn (0.00s)
+    --- PASS: TestSanitizePath/active_trap (0.00s)
+=== RUN   TestSanitizeIDsModesAndStaleTurn
+--- PASS: TestSanitizeIDsModesAndStaleTurn (0.00s)
+=== RUN   TestEndpointConflictsIncludingStationaryAndCascade
+--- PASS: TestEndpointConflictsIncludingStationaryAndCascade (0.00s)
+PASS
+ok  	datsescape/internal/rules	1.219s
+=== RUN   TestSummarySizeP95AndAtomicReplacement
+--- PASS: TestSummarySizeP95AndAtomicReplacement (0.00s)
+=== RUN   TestRunnerPublishesEveryFiveTurnsAndOnBothRoundBoundaries
+--- PASS: TestRunnerPublishesEveryFiveTurnsAndOnBothRoundBoundaries (0.02s)
+=== RUN   TestRunnerStaleRefreshLogsRotationAndReplay
+--- PASS: TestRunnerStaleRefreshLogsRotationAndReplay (0.01s)
+=== RUN   TestMoveLogsTriggers
+--- PASS: TestMoveLogsTriggers (0.00s)
+=== RUN   TestScheduleUsesServerClockAndNextStart
+--- PASS: TestScheduleUsesServerClockAndNextStart (0.00s)
+=== RUN   TestReplayRejectsCorruptInput
+--- PASS: TestReplayRejectsCorruptInput (0.00s)
+=== RUN   TestKnownExitRequiresMatchingNativeSize
+=== RUN   TestKnownExitRequiresMatchingNativeSize/same_size
+=== RUN   TestKnownExitRequiresMatchingNativeSize/other_size
+=== RUN   TestKnownExitRequiresMatchingNativeSize/other_server
+=== RUN   TestKnownExitRequiresMatchingNativeSize/legacy_array
+=== RUN   TestKnownExitRequiresMatchingNativeSize/legacy_scale
+=== RUN   TestKnownExitRequiresMatchingNativeSize/unknown_current_size
+--- PASS: TestKnownExitRequiresMatchingNativeSize (0.01s)
+    --- PASS: TestKnownExitRequiresMatchingNativeSize/same_size (0.00s)
+    --- PASS: TestKnownExitRequiresMatchingNativeSize/other_size (0.00s)
+    --- PASS: TestKnownExitRequiresMatchingNativeSize/other_server (0.00s)
+    --- PASS: TestKnownExitRequiresMatchingNativeSize/legacy_array (0.00s)
+    --- PASS: TestKnownExitRequiresMatchingNativeSize/legacy_scale (0.00s)
+    --- PASS: TestKnownExitRequiresMatchingNativeSize/unknown_current_size (0.00s)
+=== RUN   TestLiveSummaryFailureDoesNotStopRunner
+--- PASS: TestLiveSummaryFailureDoesNotStopRunner (0.00s)
+=== RUN   TestNativeExitOnRepeatedArenaInRunAndReplay
+--- PASS: TestNativeExitOnRepeatedArenaInRunAndReplay (0.00s)
+=== RUN   TestLogsBeforeDecisionOrAfterMoveOnce
+=== RUN   TestLogsBeforeDecisionOrAfterMoveOnce/before
+=== RUN   TestLogsBeforeDecisionOrAfterMoveOnce/timeout_still_posts_once
+=== RUN   TestLogsBeforeDecisionOrAfterMoveOnce/planner_and_RTT_reserve
+=== RUN   TestLogsBeforeDecisionOrAfterMoveOnce/POST_quota_first
+--- PASS: TestLogsBeforeDecisionOrAfterMoveOnce (0.26s)
+    --- PASS: TestLogsBeforeDecisionOrAfterMoveOnce/before (0.00s)
+    --- PASS: TestLogsBeforeDecisionOrAfterMoveOnce/timeout_still_posts_once (0.25s)
+    --- PASS: TestLogsBeforeDecisionOrAfterMoveOnce/planner_and_RTT_reserve (0.00s)
+    --- PASS: TestLogsBeforeDecisionOrAfterMoveOnce/POST_quota_first (0.00s)
+=== RUN   TestEarlyLogsForDamageLossAndTeleport
+--- PASS: TestEarlyLogsForDamageLossAndTeleport (0.00s)
+PASS
+ok  	datsescape/internal/runner	1.561s
+=== RUN   TestEndpointConflicts
+=== RUN   TestEndpointConflicts/cascade
+=== RUN   TestEndpointConflicts/cross_through
+=== RUN   TestEndpointConflicts/unique_shortest
+=== RUN   TestEndpointConflicts/tied_minimum_all_shorten
+--- PASS: TestEndpointConflicts (0.00s)
+    --- PASS: TestEndpointConflicts/cascade (0.00s)
+    --- PASS: TestEndpointConflicts/cross_through (0.00s)
+    --- PASS: TestEndpointConflicts/unique_shortest (0.00s)
+    --- PASS: TestEndpointConflicts/tied_minimum_all_shorten (0.00s)
+=== RUN   TestStationaryTraps
+=== RUN   TestStationaryTraps/collision_dash_false
+=== RUN   TestStationaryTraps/collision_dash_true
+=== RUN   TestStationaryTraps/N_plus_6
+=== RUN   TestStationaryTraps/teleport_with_cap
+--- PASS: TestStationaryTraps (0.01s)
+    --- PASS: TestStationaryTraps/collision_dash_false (0.00s)
+    --- PASS: TestStationaryTraps/collision_dash_true (0.01s)
+    --- PASS: TestStationaryTraps/N_plus_6 (0.00s)
+    --- PASS: TestStationaryTraps/teleport_with_cap (0.00s)
+=== RUN   TestSpawnAndHealing
+=== RUN   TestSpawnAndHealing/grace_and_exit
+=== RUN   TestSpawnAndHealing/heal_100
+=== RUN   TestSpawnAndHealing/heal_90
+=== RUN   TestSpawnAndHealing/heal_20
+--- PASS: TestSpawnAndHealing (0.00s)
+    --- PASS: TestSpawnAndHealing/grace_and_exit (0.00s)
+    --- PASS: TestSpawnAndHealing/heal_100 (0.00s)
+    --- PASS: TestSpawnAndHealing/heal_90 (0.00s)
+    --- PASS: TestSpawnAndHealing/heal_20 (0.00s)
+=== RUN   TestDashStrikes
+=== RUN   TestDashStrikes/back
+=== RUN   TestDashStrikes/side
+=== RUN   TestDashStrikes/front
+=== RUN   TestDashStrikes/armor
+=== RUN   TestDashStrikes/immunity
+=== RUN   TestDashStrikes/moving_target_false
+=== RUN   TestDashStrikes/moving_target_true
+=== RUN   TestDashStrikes/turn_before_hit
+=== RUN   TestDashStrikes/interrupted_boost_is_paid
+=== RUN   TestDashStrikes/base_limit
+=== RUN   TestDashStrikes/too_far
+=== RUN   TestDashStrikes/boots_boost
+=== RUN   TestDashStrikes/unpaid_boost
+=== RUN   TestDashStrikes/personal_sight
+=== RUN   TestDashStrikes/mutual_kill
+=== RUN   TestDashStrikes/strict_max_after_armor_false
+=== RUN   TestDashStrikes/strict_max_after_armor_true
+--- PASS: TestDashStrikes (0.06s)
+    --- PASS: TestDashStrikes/back (0.00s)
+    --- PASS: TestDashStrikes/side (0.00s)
+    --- PASS: TestDashStrikes/front (0.00s)
+    --- PASS: TestDashStrikes/armor (0.00s)
+    --- PASS: TestDashStrikes/immunity (0.00s)
+    --- PASS: TestDashStrikes/moving_target_false (0.00s)
+    --- PASS: TestDashStrikes/moving_target_true (0.01s)
+    --- PASS: TestDashStrikes/turn_before_hit (0.00s)
+    --- PASS: TestDashStrikes/interrupted_boost_is_paid (0.00s)
+    --- PASS: TestDashStrikes/base_limit (0.00s)
+    --- PASS: TestDashStrikes/too_far (0.00s)
+    --- PASS: TestDashStrikes/boots_boost (0.00s)
+    --- PASS: TestDashStrikes/unpaid_boost (0.00s)
+    --- PASS: TestDashStrikes/personal_sight (0.00s)
+    --- PASS: TestDashStrikes/mutual_kill (0.00s)
+    --- PASS: TestDashStrikes/strict_max_after_armor_false (0.00s)
+    --- PASS: TestDashStrikes/strict_max_after_armor_true (0.00s)
+=== RUN   TestRollingBalls
+=== RUN   TestRollingBalls/opposite_edge
+=== RUN   TestRollingBalls/different_substeps
+=== RUN   TestRollingBalls/stationary_on
+=== RUN   TestRollingBalls/stationary_off
+=== RUN   TestRollingBalls/cap
+=== RUN   TestRollingBalls/bounce
+--- PASS: TestRollingBalls (0.00s)
+    --- PASS: TestRollingBalls/opposite_edge (0.00s)
+    --- PASS: TestRollingBalls/different_substeps (0.00s)
+    --- PASS: TestRollingBalls/stationary_on (0.00s)
+    --- PASS: TestRollingBalls/stationary_off (0.00s)
+    --- PASS: TestRollingBalls/cap (0.00s)
+    --- PASS: TestRollingBalls/bounce (0.00s)
+=== RUN   TestScoringAndRespawn
+=== RUN   TestScoringAndRespawn/two_exits_then_penalty
+=== RUN   TestScoringAndRespawn/turn_900_existing_losses_only
+=== RUN   TestScoringAndRespawn/recall_wait_five_full_turns
+=== RUN   TestScoringAndRespawn/recall_uses_start_count
+--- PASS: TestScoringAndRespawn (0.01s)
+    --- PASS: TestScoringAndRespawn/two_exits_then_penalty (0.00s)
+    --- PASS: TestScoringAndRespawn/turn_900_existing_losses_only (0.00s)
+    --- PASS: TestScoringAndRespawn/recall_wait_five_full_turns (0.01s)
+    --- PASS: TestScoringAndRespawn/recall_uses_start_count (0.00s)
+=== RUN   TestBagsAndSnapshot
+--- PASS: TestBagsAndSnapshot (0.04s)
+=== RUN   TestPickupOnlyEndpoint
+--- PASS: TestPickupOnlyEndpoint (0.00s)
+=== RUN   TestHiddenTeleportFromRollingLogs
+--- PASS: TestHiddenTeleportFromRollingLogs (0.03s)
+=== RUN   TestWallAndInvalidRoutes
+=== RUN   TestWallAndInvalidRoutes/wall
+=== RUN   TestWallAndInvalidRoutes/nonadjacent
+=== RUN   TestWallAndInvalidRoutes/too_long
+--- PASS: TestWallAndInvalidRoutes (0.00s)
+    --- PASS: TestWallAndInvalidRoutes/wall (0.00s)
+    --- PASS: TestWallAndInvalidRoutes/nonadjacent (0.00s)
+    --- PASS: TestWallAndInvalidRoutes/too_long (0.00s)
+=== RUN   TestGroundPickupWithBagBelt
+--- PASS: TestGroundPickupWithBagBelt (0.00s)
+=== RUN   TestGoldenServerTurns
+    golden_test.go:136: 18512-a857d0_20261211T170144.886400000Z.jsonl: arena 668 → 669 → 670, 5 mice
+--- PASS: TestGoldenServerTurns (0.01s)
+=== RUN   TestGoldenSampleFixture
+--- PASS: TestGoldenSampleFixture (0.00s)
+=== RUN   TestGeometryCalibration
+=== RUN   TestGeometryCalibration/451
+    mapgen_test.go:56: degrees 1/2/3/4 0.000 0.074 0.420 0.505
+=== RUN   TestGeometryCalibration/601
+    mapgen_test.go:56: degrees 1/2/3/4 0.000 0.073 0.427 0.499
+=== RUN   TestGeometryCalibration/911
+    mapgen_test.go:56: degrees 1/2/3/4 0.000 0.073 0.433 0.494
+=== RUN   TestGeometryCalibration/1201
+    mapgen_test.go:56: degrees 1/2/3/4 0.000 0.073 0.436 0.492
+--- PASS: TestGeometryCalibration (3.01s)
+    --- PASS: TestGeometryCalibration/451 (0.26s)
+    --- PASS: TestGeometryCalibration/601 (0.43s)
+    --- PASS: TestGeometryCalibration/911 (0.88s)
+    --- PASS: TestGeometryCalibration/1201 (1.45s)
+=== RUN   TestShadowcasting
+--- PASS: TestShadowcasting (0.03s)
+=== RUN   TestHybridObservations
+--- PASS: TestHybridObservations (0.01s)
+=== RUN   TestHybridReconnectsSpawnWithoutMovingWalls
+--- PASS: TestHybridReconnectsSpawnWithoutMovingWalls (0.00s)
+=== RUN   TestHybridBallHistory
+--- PASS: TestHybridBallHistory (0.00s)
+=== RUN   TestTournamentDeterminism
+--- PASS: TestTournamentDeterminism (1.34s)
+=== RUN   TestTableOneAndMetrics
+--- PASS: TestTableOneAndMetrics (0.00s)
+=== RUN   TestRivalControllers
+=== RUN   TestRivalControllers/farmer_heal
+=== RUN   TestRivalControllers/naive_forecast
+--- PASS: TestRivalControllers (0.00s)
+    --- PASS: TestRivalControllers/farmer_heal (0.00s)
+    --- PASS: TestRivalControllers/naive_forecast (0.00s)
+=== RUN   TestSnapshotEvacuationCellsFollowTeamVision
+--- PASS: TestSnapshotEvacuationCellsFollowTeamVision (0.02s)
+=== RUN   TestLiveProfileMeasuredDensityConnectivityAndDeadEnds
+    v12_test.go:154: seed=42 richFloor=128951 cheese=844 coins=670 hatch=1517 teleport=696
+    v12_test.go:154: seed=43 richFloor=128770 cheese=873 coins=607 hatch=1482 teleport=724
+    v12_test.go:154: seed=44 richFloor=128412 cheese=838 coins=625 hatch=1538 teleport=695
+    v12_test.go:154: seed=45 richFloor=128544 cheese=875 coins=629 hatch=1497 teleport=692
+--- PASS: TestLiveProfileMeasuredDensityConnectivityAndDeadEnds (1.48s)
+=== RUN   TestSimDoubleSweepAndRecallLimit
+--- PASS: TestSimDoubleSweepAndRecallLimit (0.00s)
+=== RUN   TestPairedStrategiesShareArenaAndOrderLogs
+--- PASS: TestPairedStrategiesShareArenaAndOrderLogs (0.07s)
+PASS
+ok  	datsescape/internal/sim	7.406s
+?   	datsescape/internal/sim/v11	[no test files]
+?   	datsescape/internal/sim/v11/rules	[no test files]
+?   	datsescape/internal/sim/v11/strategy	[no test files]
+?   	datsescape/internal/sim/v11/world	[no test files]
+=== RUN   TestReverseFieldDetourAndTrapEntrance
+--- PASS: TestReverseFieldDetourAndTrapEntrance (0.01s)
+=== RUN   TestLootPolicyBoundariesAndStop
+--- PASS: TestLootPolicyBoundariesAndStop (0.03s)
+=== RUN   TestFogUWallReachesCenter
+--- PASS: TestFogUWallReachesCenter (0.07s)
+=== RUN   TestSoftLeaderPenaltyAtFork
+--- PASS: TestSoftLeaderPenaltyAtFork (0.02s)
+=== RUN   TestPhaseThreeCombinedDamage
+=== RUN   TestPhaseThreeCombinedDamage/two_side_hits
+=== RUN   TestPhaseThreeCombinedDamage/two_rear_hits
+=== RUN   TestPhaseThreeCombinedDamage/fatal_frontal_twenty
+=== RUN   TestPhaseThreeCombinedDamage/no_turn_survives_twenty
+=== RUN   TestPhaseThreeCombinedDamage/one_armor_charge
+=== RUN   TestPhaseThreeCombinedDamage/armor_still_leaves_two_hits
+=== RUN   TestPhaseThreeCombinedDamage/healing_capped_at_one_hundred
+--- PASS: TestPhaseThreeCombinedDamage (0.05s)
+    --- PASS: TestPhaseThreeCombinedDamage/two_side_hits (0.01s)
+    --- PASS: TestPhaseThreeCombinedDamage/two_rear_hits (0.01s)
+    --- PASS: TestPhaseThreeCombinedDamage/fatal_frontal_twenty (0.01s)
+    --- PASS: TestPhaseThreeCombinedDamage/no_turn_survives_twenty (0.01s)
+    --- PASS: TestPhaseThreeCombinedDamage/one_armor_charge (0.01s)
+    --- PASS: TestPhaseThreeCombinedDamage/armor_still_leaves_two_hits (0.01s)
+    --- PASS: TestPhaseThreeCombinedDamage/healing_capped_at_one_hundred (0.01s)
+=== RUN   TestFlatNavResyncAndRoundChange
+--- PASS: TestFlatNavResyncAndRoundChange (0.02s)
+=== RUN   TestFarCarriersAimAtDifferentReachableExitCells
+--- PASS: TestFarCarriersAimAtDifferentReachableExitCells (0.01s)
+=== RUN   TestWaveSourcesFogBoundaryAndHeadroom
+--- PASS: TestWaveSourcesFogBoundaryAndHeadroom (0.01s)
+=== RUN   TestReverseWaveMatchesForwardCosts
+--- PASS: TestReverseWaveMatchesForwardCosts (0.01s)
+=== RUN   TestSampleAllFiveLeaveSpawnInOneTurn
+--- PASS: TestSampleAllFiveLeaveSpawnInOneTurn (0.14s)
+=== RUN   TestLootStopsOnCellAndDispatcher
+--- PASS: TestLootStopsOnCellAndDispatcher (0.02s)
+=== RUN   TestSafePathHealingAndCarryThreat
+--- PASS: TestSafePathHealingAndCarryThreat (0.02s)
+=== RUN   TestEnemyFacingDashRangeAndCooldown
+--- PASS: TestEnemyFacingDashRangeAndCooldown (0.00s)
+=== RUN   TestExitZoneAndDeadline
+--- PASS: TestExitZoneAndDeadline (0.02s)
+=== RUN   TestSimultaneousConfirmedEvacuations
+--- PASS: TestSimultaneousConfirmedEvacuations (0.01s)
+=== RUN   TestExitParkingOnlyAfterAllSafeProbesExhausted
+--- PASS: TestExitParkingOnlyAfterAllSafeProbesExhausted (0.01s)
+=== RUN   TestRoundChangeKeepsOnlyConfirmedExitAnchor
+--- PASS: TestRoundChangeKeepsOnlyConfirmedExitAnchor (0.00s)
+=== RUN   TestMultipleConfirmationsBoundExitProbes
+--- PASS: TestMultipleConfirmationsBoundExitProbes (0.00s)
+=== RUN   TestUselessBagIsBlockedPerMouseAndInventory
+--- PASS: TestUselessBagIsBlockedPerMouseAndInventory (0.01s)
+=== RUN   TestReturnSearchTestsUnvisitedCenterCells
+--- PASS: TestReturnSearchTestsUnvisitedCenterCells (0.01s)
+=== RUN   TestRecallInequalityAndGates
+=== RUN   TestRecallInequalityAndGates/cost
+=== RUN   TestRecallInequalityAndGates/deadline
+=== RUN   TestRecallInequalityAndGates/unknown_exit
+=== RUN   TestRecallInequalityAndGates/unmeasured
+=== RUN   TestRecallInequalityAndGates/threshold
+=== RUN   TestRecallInequalityAndGates/disabled
+--- PASS: TestRecallInequalityAndGates (0.04s)
+    --- PASS: TestRecallInequalityAndGates/cost (0.01s)
+    --- PASS: TestRecallInequalityAndGates/deadline (0.01s)
+    --- PASS: TestRecallInequalityAndGates/unknown_exit (0.01s)
+    --- PASS: TestRecallInequalityAndGates/unmeasured (0.01s)
+    --- PASS: TestRecallInequalityAndGates/threshold (0.01s)
+    --- PASS: TestRecallInequalityAndGates/disabled (0.01s)
+=== RUN   TestExpeditionFromSpawnToDeliveredCoins
+--- PASS: TestExpeditionFromSpawnToDeliveredCoins (0.02s)
+=== RUN   TestFreespaceAdvancesThroughCorridorWithAlcoves
+=== RUN   TestFreespaceAdvancesThroughCorridorWithAlcoves/5
+=== RUN   TestFreespaceAdvancesThroughCorridorWithAlcoves/7
+--- PASS: TestFreespaceAdvancesThroughCorridorWithAlcoves (0.43s)
+    --- PASS: TestFreespaceAdvancesThroughCorridorWithAlcoves/5 (0.22s)
+    --- PASS: TestFreespaceAdvancesThroughCorridorWithAlcoves/7 (0.21s)
+=== RUN   TestFreespaceCorrectsWallFromDirectObservation
+--- PASS: TestFreespaceCorrectsWallFromDirectObservation (0.02s)
+=== RUN   TestDistinctSafeEndpointsInFog
+--- PASS: TestDistinctSafeEndpointsInFog (0.01s)
+=== RUN   TestAlliesCrossSingleMouthInOneTurn
+--- PASS: TestAlliesCrossSingleMouthInOneTurn (0.00s)
+=== RUN   TestKnownPrefixAndFrontierProbe
+=== RUN   TestKnownPrefixAndFrontierProbe/courier_advances_on_known_floor
+=== RUN   TestKnownPrefixAndFrontierProbe/injured_scout_uses_known_floor
+=== RUN   TestKnownPrefixAndFrontierProbe/frontier_turn
+=== RUN   TestKnownPrefixAndFrontierProbe/frontier_probe_after_turn
+=== RUN   TestKnownPrefixAndFrontierProbe/scout_ends_on_first_unknown
+=== RUN   TestKnownPrefixAndFrontierProbe/blind_spawn_scout
+--- PASS: TestKnownPrefixAndFrontierProbe (0.00s)
+    --- PASS: TestKnownPrefixAndFrontierProbe/courier_advances_on_known_floor (0.00s)
+    --- PASS: TestKnownPrefixAndFrontierProbe/injured_scout_uses_known_floor (0.00s)
+    --- PASS: TestKnownPrefixAndFrontierProbe/frontier_turn (0.00s)
+    --- PASS: TestKnownPrefixAndFrontierProbe/frontier_probe_after_turn (0.00s)
+    --- PASS: TestKnownPrefixAndFrontierProbe/scout_ends_on_first_unknown (0.00s)
+    --- PASS: TestKnownPrefixAndFrontierProbe/blind_spawn_scout (0.00s)
+=== RUN   TestLastDirChosenAmongPredecessors
+--- PASS: TestLastDirChosenAmongPredecessors (0.00s)
+=== RUN   TestDefendUsesTotalStandDamage
+=== RUN   TestDefendUsesTotalStandDamage/skip_intermediate_75
+=== RUN   TestDefendUsesTotalStandDamage/75_laden
+=== RUN   TestDefendUsesTotalStandDamage/75_two_cheese
+=== RUN   TestDefendUsesTotalStandDamage/75_save_last_cheese
+=== RUN   TestDefendUsesTotalStandDamage/75_cap
+=== RUN   TestDefendUsesTotalStandDamage/one_cheese_cannot_survive_ball
+=== RUN   TestDefendUsesTotalStandDamage/two_cheese_survive_ball
+=== RUN   TestDefendUsesTotalStandDamage/one_cheese_saves_laden_75
+=== RUN   TestDefendUsesTotalStandDamage/healthy_escape_without_waste
+=== RUN   TestDefendUsesTotalStandDamage/two_balls
+=== RUN   TestDefendUsesTotalStandDamage/ball_plus_side_hit
+=== RUN   TestDefendUsesTotalStandDamage/two_cheese_save_enemy_hit
+=== RUN   TestDefendUsesTotalStandDamage/no_prophylaxis_during_nonlethal_hit
+--- PASS: TestDefendUsesTotalStandDamage (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/skip_intermediate_75 (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/75_laden (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/75_two_cheese (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/75_save_last_cheese (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/75_cap (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/one_cheese_cannot_survive_ball (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/two_cheese_survive_ball (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/one_cheese_saves_laden_75 (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/healthy_escape_without_waste (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/two_balls (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/ball_plus_side_hit (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/two_cheese_save_enemy_hit (0.00s)
+    --- PASS: TestDefendUsesTotalStandDamage/no_prophylaxis_during_nonlethal_hit (0.00s)
+=== RUN   TestSoftBallAlternativeAndCap
+--- PASS: TestSoftBallAlternativeAndCap (0.00s)
+=== RUN   TestBagDetourDependsOnBootsAndCapacity
+--- PASS: TestBagDetourDependsOnBootsAndCapacity (0.00s)
+=== RUN   TestWaveCacheKeyAndLiveCoverage
+--- PASS: TestWaveCacheKeyAndLiveCoverage (0.00s)
+=== RUN   TestUnreachableMouseDoesNotRecall
+--- PASS: TestUnreachableMouseDoesNotRecall (0.00s)
+=== RUN   TestWholeSquadFallbackBeforeAndDuringWave
+--- PASS: TestWholeSquadFallbackBeforeAndDuringWave (0.02s)
+=== RUN   TestPersistentHardSweepHasKnownFloorBypass
+--- PASS: TestPersistentHardSweepHasKnownFloorBypass (0.00s)
+=== RUN   TestEscapeIntoSurvivableDashWhenOtherLandingsLethal
+--- PASS: TestEscapeIntoSurvivableDashWhenOtherLandingsLethal (0.00s)
+=== RUN   TestEqualLengthRoutePrefersFewerSoftCrossings
+--- PASS: TestEqualLengthRoutePrefersFewerSoftCrossings (0.00s)
+=== RUN   TestCourierAvoidsLandingInsideReturningSweep
+--- PASS: TestCourierAvoidsLandingInsideReturningSweep (0.00s)
+=== RUN   TestScoutSeesBlindBendFromKnownCorner
+--- PASS: TestScoutSeesBlindBendFromKnownCorner (0.00s)
+=== RUN   TestPinchWallChangesAndGeometricExclusions
+--- PASS: TestPinchWallChangesAndGeometricExclusions (0.00s)
+=== RUN   TestT324To325WoundedCourier
+--- PASS: TestT324To325WoundedCourier (0.02s)
+=== RUN   TestTrailEntryIncludesLandingAndKeepsWave
+--- PASS: TestTrailEntryIncludesLandingAndKeepsWave (0.00s)
+=== RUN   TestScoutsReleaseAnchorsAndEscapeStall
+--- PASS: TestScoutsReleaseAnchorsAndEscapeStall (0.02s)
+=== RUN   TestRecallFourInConfigCannotRecallThree
+--- PASS: TestRecallFourInConfigCannotRecallThree (0.02s)
+=== RUN   TestDefendDoubleSweepConsumesOneCap
+--- PASS: TestDefendDoubleSweepConsumesOneCap (0.00s)
+PASS
+ok  	datsescape/internal/strategy	2.348s
+=== RUN   TestCircleFit
+--- PASS: TestCircleFit (0.00s)
+=== RUN   TestSpawnCorridorAndSecondSpawnRefineCenter
+--- PASS: TestSpawnCorridorAndSecondSpawnRefineCenter (0.00s)
+=== RUN   TestOuterRingRecalculatesFromDistantObservations
+--- PASS: TestOuterRingRecalculatesFromDistantObservations (0.00s)
+=== RUN   TestTrapReactivationAndBallBounce
+--- PASS: TestTrapReactivationAndBallBounce (0.00s)
+=== RUN   TestBallSixStepsOnOpenFloor
+--- PASS: TestBallSixStepsOnOpenFloor (0.00s)
+=== RUN   TestImmuneEnemyCanDash
+--- PASS: TestImmuneEnemyCanDash (0.00s)
+=== RUN   TestHiddenTrapLogsAndRoundDeduplication
+--- PASS: TestHiddenTrapLogsAndRoundDeduplication (0.00s)
+=== RUN   TestOldTrapFirstSeenInLogsKeepsOriginalCooldown
+--- PASS: TestOldTrapFirstSeenInLogsKeepsOriginalCooldown (0.00s)
+=== RUN   TestHiddenTrapMoveFallbackUsesEntrance
+--- PASS: TestHiddenTrapMoveFallbackUsesEntrance (0.00s)
+=== RUN   TestLootVisibilityAgingAndRoundReset
+--- PASS: TestLootVisibilityAgingAndRoundReset (0.00s)
+=== RUN   TestExitEvidenceLossesAndExpeditionPace
+--- PASS: TestExitEvidenceLossesAndExpeditionPace (0.00s)
+=== RUN   TestRepeatedDeliveryConfirmsButTeleportDoesNot
+--- PASS: TestRepeatedDeliveryConfirmsButTeleportDoesNot (0.00s)
+=== RUN   TestLateEvacuationCreditsOriginalTripBeforeItsPenalty
+--- PASS: TestLateEvacuationCreditsOriginalTripBeforeItsPenalty (0.00s)
+=== RUN   TestBlockedSpawnUsesFirstUnexecutedStep
+--- PASS: TestBlockedSpawnUsesFirstUnexecutedStep (0.00s)
+=== RUN   TestSpawnExitImmunityAndIndependentPerimeter
+--- PASS: TestSpawnExitImmunityAndIndependentPerimeter (0.00s)
+=== RUN   TestAmbiguousInactiveMouseRequestsExitEvidence
+--- PASS: TestAmbiguousInactiveMouseRequestsExitEvidence (0.00s)
+=== RUN   TestConfiguredPriorUntilExitConfirmation
+--- PASS: TestConfiguredPriorUntilExitConfirmation (0.00s)
+=== RUN   TestApplyRealServerLogMessages
+--- PASS: TestApplyRealServerLogMessages (0.00s)
+=== RUN   TestLootStackAmountsReachWorld
+--- PASS: TestLootStackAmountsReachWorld (0.00s)
+=== RUN   TestTerminalTrapAndPendingLogEvidence
+=== RUN   TestTerminalTrapAndPendingLogEvidence/fatal_hatch
+=== RUN   TestTerminalTrapAndPendingLogEvidence/died_near_center
+=== RUN   TestTerminalTrapAndPendingLogEvidence/late_killed
+=== RUN   TestTerminalTrapAndPendingLogEvidence/late_crushed
+=== RUN   TestTerminalTrapAndPendingLogEvidence/died_outside
+=== RUN   TestTerminalTrapAndPendingLogEvidence/explicit_remote_evacuation
+=== RUN   TestTerminalTrapAndPendingLogEvidence/radius_boundary
+=== RUN   TestTerminalTrapAndPendingLogEvidence/past_radius_boundary
+--- PASS: TestTerminalTrapAndPendingLogEvidence (0.00s)
+    --- PASS: TestTerminalTrapAndPendingLogEvidence/fatal_hatch (0.00s)
+    --- PASS: TestTerminalTrapAndPendingLogEvidence/died_near_center (0.00s)
+    --- PASS: TestTerminalTrapAndPendingLogEvidence/late_killed (0.00s)
+    --- PASS: TestTerminalTrapAndPendingLogEvidence/late_crushed (0.00s)
+    --- PASS: TestTerminalTrapAndPendingLogEvidence/died_outside (0.00s)
+    --- PASS: TestTerminalTrapAndPendingLogEvidence/explicit_remote_evacuation (0.00s)
+    --- PASS: TestTerminalTrapAndPendingLogEvidence/radius_boundary (0.00s)
+    --- PASS: TestTerminalTrapAndPendingLogEvidence/past_radius_boundary (0.00s)
+=== RUN   TestCollisionAndDirectSightRepair
+--- PASS: TestCollisionAndDirectSightRepair (0.00s)
+=== RUN   TestSurveyOverridesPriorBeyondForty
+--- PASS: TestSurveyOverridesPriorBeyondForty (0.00s)
+=== RUN   TestLateDeathAffectsOriginalTripOnce
+--- PASS: TestLateDeathAffectsOriginalTripOnce (0.00s)
+=== RUN   TestSilentDisappearanceOnConfirmedExitWaitsForLogs
+--- PASS: TestSilentDisappearanceOnConfirmedExitWaitsForLogs (0.00s)
+=== RUN   TestIncompatiblePerimeterDiscardsInheritedConfirmation
+--- PASS: TestIncompatiblePerimeterDiscardsInheritedConfirmation (0.00s)
+=== RUN   TestNativeArenaSizeAndBagCap
+--- PASS: TestNativeArenaSizeAndBagCap (0.00s)
+=== RUN   TestPenaltyAndSpawnLogAttribution
+--- PASS: TestPenaltyAndSpawnLogAttribution (0.00s)
+=== RUN   TestBallTrackInKnownCorridorAndSkippedFrames
+--- PASS: TestBallTrackInKnownCorridorAndSkippedFrames (0.00s)
+=== RUN   TestBallFogBounceOneToOneAndExpiry
+--- PASS: TestBallFogBounceOneToOneAndExpiry (0.00s)
+=== RUN   TestMissingAndInactiveBall
+--- PASS: TestMissingAndInactiveBall (0.00s)
+=== RUN   TestHardCountsPassagesOfDistinctBallsAfterBounce
+--- PASS: TestHardCountsPassagesOfDistinctBallsAfterBounce (0.00s)
+=== RUN   TestVisibleEvacuationCellsConfirmBeforeAnyLanding
+--- PASS: TestVisibleEvacuationCellsConfirmBeforeAnyLanding (0.00s)
+=== RUN   TestVisibleEvacuationCellsBeforeSize
+--- PASS: TestVisibleEvacuationCellsBeforeSize (0.00s)
+=== RUN   TestRepeatedPollAddsNativeGeometryOnly
+--- PASS: TestRepeatedPollAddsNativeGeometryOnly (0.00s)
+=== RUN   TestKnownBallBounceProjectsNextSweepOnlyFromSight
+--- PASS: TestKnownBallBounceProjectsNextSweepOnlyFromSight (0.00s)
+=== RUN   TestT726TeleportUsesLastExecutedStep
+--- PASS: TestT726TeleportUsesLastExecutedStep (0.00s)
+=== RUN   TestT45To63PatrolParkingAndCause
+--- PASS: TestT45To63PatrolParkingAndCause (0.00s)
+=== RUN   TestTrapConfirmationKeysMouseAndTurn
+--- PASS: TestTrapConfirmationKeysMouseAndTurn (0.00s)
+=== RUN   TestAcceptedTrailsAndEnemyEvidence
+--- PASS: TestAcceptedTrailsAndEnemyEvidence (0.00s)
+PASS
+ok  	datsescape/internal/world	1.253s
+=== RUN   TestOfflineAndLiveLogTrapParsers
+--- PASS: TestOfflineAndLiveLogTrapParsers (0.18s)
+PASS
+ok  	datsescape/tools	1.386s

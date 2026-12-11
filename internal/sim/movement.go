@@ -242,7 +242,11 @@ func (e *Engine) roll(plans []intent) {
 		if !e.units[i].live || len(p.trace) == 1 && !e.rules.BallHitsStationary {
 			continue
 		}
-		for _, q := range p.trace {
+		trace := p.trace
+		if len(trace) > 1 {
+			trace = trace[1:]
+		}
+		for _, q := range trace {
 			cell := e.board.index(q)
 			if forecast.full.has(cell) {
 				paths[cell] = append(paths[cell], i)
@@ -250,6 +254,7 @@ func (e *Engine) roll(plans []intent) {
 		}
 	}
 	touched := make([]int, len(plans))
+	pass := 0
 	for n := range e.board.balls {
 		b := &e.board.balls[n]
 		if e.turn < b.again {
@@ -260,25 +265,33 @@ func (e *Engine) roll(plans []intent) {
 		if len(paths) == 0 {
 			continue
 		}
-		for _, q := range v.path {
-			for _, i := range paths[e.board.index(q)] {
-				u := &e.units[i]
-				if !u.live || touched[i] == n+1 {
-					continue
+		game.BallLegs(v.path[:], func(leg []point) {
+			pass++
+			for _, q := range leg {
+				for _, i := range paths[e.board.index(q)] {
+					u := &e.units[i]
+					if !u.live || touched[i] == pass {
+						continue
+					}
+					touched[i] = pass
+					b.again = e.turn + 1 + e.rules.BallDisarmTurns
+					damage := 75
+					if u.Equipment.Cap > 0 {
+						u.Equipment.Cap = 0
+						damage = 0
+					}
+					t := &e.teams[u.team]
+					if !e.board.live {
+						t.events = append(t.events, game.TrapEvent{MouseID: u.ID, Position: q, Type: "ball"})
+					}
+					if damage >= u.HP && e.board.live {
+						plans[i].reason = "trap"
+					}
+					e.log(i, "hit by rolling ball, damage %d (HP %d/100)", damage, max(0, u.HP-damage))
+					e.damage(i, damage, "ball")
 				}
-				touched[i] = n + 1
-				b.again = e.turn + 1 + e.rules.BallDisarmTurns
-				damage := 75
-				if u.Equipment.Cap > 0 {
-					u.Equipment.Cap = 0
-					damage = 0
-				}
-				t := &e.teams[u.team]
-				t.events = append(t.events, game.TrapEvent{MouseID: u.ID, Position: q, Type: "ball"})
-				e.log(i, "hit by rolling ball, damage %d (HP %d/100)", damage, max(0, u.HP-damage))
-				e.damage(i, damage, "ball")
 			}
-		}
+		})
 	}
 }
 
@@ -404,7 +417,7 @@ func (e *Engine) finish(plans []intent) {
 			} else {
 				active[u.team]++
 			}
-		} else if p.reason != "recalled" {
+		} else if p.reason != "recalled" && !(e.board.live && p.reason == "trap") {
 			p.reason = "dead"
 		}
 		if p.reason == "wall" {

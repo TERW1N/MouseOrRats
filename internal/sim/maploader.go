@@ -89,6 +89,9 @@ func ReadOverlay(in io.Reader) (*Overlay, error) {
 			for _, p := range s.Cells {
 				floor(p)
 			}
+			for _, p := range s.EvacuationCells {
+				floor(p)
+			}
 			for _, m := range s.Mice {
 				floor(m.Position)
 			}

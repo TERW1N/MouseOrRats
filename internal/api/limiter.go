@@ -63,3 +63,22 @@ func (l *limiter) wait(ctx context.Context) error {
 		}
 	}
 }
+
+// PairDelay is the time until two requests can start back to back. The live
+// runner owns the client serially. The second slot is reserved for its move,
+// even if the logs response and the planner both finish immediately.
+func (l *limiter) pairDelay(now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if now.Before(l.updated) {
+		now = l.updated
+	}
+	tokens := math.Min(2, l.tokens+now.Sub(l.updated).Seconds()*requestsPerSecond)
+	delay := time.Duration(math.Ceil((2 - tokens) * float64(time.Second) / requestsPerSecond))
+	if n := len(l.recent); n >= 2 {
+		delay = max(delay, l.recent[n-2].Add(time.Second).Sub(now))
+	}
+	return delay
+}
+
+func (c *Client) PreMoveLogDelay() time.Duration { return c.limit.pairDelay(time.Now()) }

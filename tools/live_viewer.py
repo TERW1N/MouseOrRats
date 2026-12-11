@@ -86,38 +86,15 @@ LIVE_INJECT = r"""
       if (!line.trim()) continue;
       let r;
       try { r = JSON.parse(line); } catch { continue; }
-      const a = r.rawResp;
-      const good = r.httpStatus >= 200 && r.httpStatus < 300 && !r.parseErr && !r.debug?.error;
-      const isArena = r.kind === "arena" && good && a && typeof a === "object" && typeof a.roundId === "string";
-      const id = isArena ? a.roundId : r.roundId;
-      const turn = isArena ? a.turnNo : r.turnNo;
-      if (id == null || turn == null) continue;
-      const k = JSON.stringify([id, turn]);
-      if (!byTurn.has(k)) {
-        byTurn.set(k, {id, turn, keys: new Set(), warnings: [], paths: [], debug: {}});
+      const n = frames.length;
+      const f = ingestExchange(r, byTurn, frames);
+      if (!f) continue;
+      if (frames.length > n) added++;
+      if (memory && priorRound === f.id && f.turn <= frames[index]?.turn) {
+        if (r.kind === "logs") applyLogTraps(f, memory);
+        if (r.kind === "arena" && f.arena) rememberEvacuationCells(f, memory);
       }
-      const f = byTurn.get(k);
-      for (const u of r.unknownKeys || []) f.keys.add(u);
-      if (r.parseErr) f.warnings.push(r.kind + " · " + r.parseErr);
-      if (r.debug?.error) f.warnings.push(r.kind + " · " + r.debug.error);
-      if (isArena) {
-        if (!f.arena) {
-          frames.push(f);
-          added++;
-        }
-        f.arena = a;
-        f.ts = Date.parse(r.ts);
-        f.rtt = r.latencyMs;
-      }
-      if (r.kind === "move" && r.rawReq?.mice) {
-        f.paths = r.rawReq.mice;
-        if (frames.length && frames[frames.length - 1] === f) updatedLast = true;
-      }
-      if (r.kind === "tick_summary") {
-        f.debug = r.debug || {};
-        f.warnings.push(...(f.debug.warnings || []));
-        if (frames.length && frames[frames.length - 1] === f) updatedLast = true;
-      }
+      if (frames[index] === f) updatedLast = true;
     }
     return {added, updatedLast};
   }
@@ -148,6 +125,7 @@ LIVE_INJECT = r"""
             draw();
           }
         } else {
+          if (updatedLast && index >= 0) { sidebar(frames[index]); draw(); }
           controls();
         }
       }

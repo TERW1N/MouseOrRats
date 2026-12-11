@@ -18,9 +18,25 @@ import (
 func Replay(ctx context.Context, in io.Reader, out io.Writer, p game.Planner, cfg game.Config) error {
 	var t world.Tracker
 	var sched schedule
-	return record.Read(in, func(e record.Entry) error {
+	var pending bool
+	var latency time.Duration
+	flush := func() error {
+		if !pending {
+			return nil
+		}
+		pending = false
+		d, notes := decide(ctx, p, &t.World, cfg)
+		summary(out, &t.World, latency, notes)
+		return json.NewEncoder(out).Encode(d.Command)
+	}
+	err := record.Read(in, func(e record.Entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if pending && (e.Kind == "move" || e.Kind == "tick_summary") && e.RoundID == t.World.RoundID && e.TurnNo == t.World.TurnNo {
+			if err := flush(); err != nil {
+				return err
+			}
 		}
 		if !e.OK() {
 			return nil
@@ -43,7 +59,13 @@ func Replay(ctx context.Context, in io.Reader, out io.Writer, p game.Planner, cf
 				return fmt.Errorf("arena has no roundId")
 			}
 			if s.RoundID == t.World.RoundID && s.TurnNo <= t.World.TurnNo {
+				if s.TurnNo == t.World.TurnNo {
+					t.Update(s, received.Add(sched.offset), t.World.RoundEndAt, cfg)
+				}
 				return nil
+			}
+			if err := flush(); err != nil {
+				return err
 			}
 			if s.RoundID != t.World.RoundID && e.Debug != nil {
 				t.World.Confirmed, t.ExitHint, t.World.Size = e.Debug.Confirmed, nil, s.Size
@@ -52,9 +74,7 @@ func Replay(ctx context.Context, in io.Reader, out io.Writer, p game.Planner, cf
 				}
 			}
 			t.Update(s, received.Add(sched.offset), sched.end, cfg)
-			d, notes := decide(ctx, p, &t.World, cfg)
-			summary(out, &t.World, rtt, notes)
-			return json.NewEncoder(out).Encode(d.Command)
+			latency, pending = rtt, true
 		case "move":
 			var cmd api.MoveReq
 			if err := json.Unmarshal(e.RawReq, &cmd); err != nil {
@@ -70,4 +90,8 @@ func Replay(ctx context.Context, in io.Reader, out io.Writer, p game.Planner, cf
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return flush()
 }

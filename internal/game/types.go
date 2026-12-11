@@ -149,24 +149,25 @@ func (s *LootStack) UnmarshalJSON(b []byte) error {
 }
 
 type Snapshot struct {
-	Size       *[2]int       `json:"size,omitempty"`
-	RoundID    string        `json:"roundId"`
-	TurnNo     int           `json:"turnNo"`
-	NextTurnIn float64       `json:"nextTurnIn"`
-	Mice       []Mouse       `json:"mice"`
-	Enemy      []EnemyMouse  `json:"enemy"`
-	Walls      []Point       `json:"walls"`
-	Cells      []Point       `json:"cells"`
-	Coins      []LootStack   `json:"coins"`
-	Cheese     []LootStack   `json:"cheese"`
-	Boots      []Point       `json:"boots"`
-	Belts      []Point       `json:"belts"`
-	Armors     []Point       `json:"armors"`
-	Caps       []Point       `json:"caps"`
-	Bags       []LootBag     `json:"bags"`
-	Moves      []MoveResult  `json:"moves"`
-	TrapEvents []TrapEvent   `json:"trapEvents"`
-	Traps      []VisibleTrap `json:"traps"`
+	Size            *[2]int       `json:"size,omitempty"`
+	RoundID         string        `json:"roundId"`
+	TurnNo          int           `json:"turnNo"`
+	NextTurnIn      float64       `json:"nextTurnIn"`
+	Mice            []Mouse       `json:"mice"`
+	Enemy           []EnemyMouse  `json:"enemy"`
+	Walls           []Point       `json:"walls"`
+	Cells           []Point       `json:"cells"`
+	EvacuationCells []Point       `json:"evacuationCells,omitempty"`
+	Coins           []LootStack   `json:"coins"`
+	Cheese          []LootStack   `json:"cheese"`
+	Boots           []Point       `json:"boots"`
+	Belts           []Point       `json:"belts"`
+	Armors          []Point       `json:"armors"`
+	Caps            []Point       `json:"caps"`
+	Bags            []LootBag     `json:"bags"`
+	Moves           []MoveResult  `json:"moves"`
+	TrapEvents      []TrapEvent   `json:"trapEvents"`
+	Traps           []VisibleTrap `json:"traps"`
 }
 
 func (s *Snapshot) MapSize() [2]int {
@@ -247,6 +248,7 @@ type Loot struct {
 	Pocket
 	Equipment
 	Bag          bool
+	HiddenBag    bool       // At least one bag at this position has masked contents.
 	Loose        *Inventory // Ground items on a cell that also contains bags.
 	LastSeenTurn int
 }
@@ -283,25 +285,29 @@ type Expedition struct {
 }
 type World struct {
 	Snapshot
-	Grid           Grid
-	GridVersion    uint64
-	DirtyCells     []Point
-	Loot           map[Point]Loot
-	BagBlocked     map[string]map[Point]string
-	TrapsKnown     map[Point]Trap
-	TrackedBalls   []TrackedBall
-	BallDangerHard map[Point]int // Distinct confirmed balls crossing each cell this turn.
-	BallDangerSoft map[Point]bool
-	DashDanger     map[Point]bool
-	DashHits       map[Point][4]int // Number of distinct attackers by strike direction (Directions order).
-	Visits         map[Point]int    // Turns on which a mouse actually ended on the cell.
-	Estimate       Estimate
-	Candidates     []Point
-	Confirmed      []Point
-	Expedition     Expedition
-	ObservedAt     time.Time
-	RoundEndAt     time.Time
-	TurnDuration   time.Duration
+	Grid               Grid
+	GridVersion        uint64
+	DirtyCells         []Point
+	Loot               map[Point]Loot
+	BagBlocked         map[string]map[Point]string
+	TrapsKnown         map[Point]Trap
+	TrackedBalls       []TrackedBall
+	BallDangerHard     map[Point]int   // Confirmed passages plus stationary parking hazards.
+	BallParking        map[Point]int   // Visible inactive balls, hazardous only at a landing.
+	BallPasses         map[Point][]int // IDs of distinct straight legs crossing a cell.
+	OwnSafe, EnemySafe map[Point]bool
+	BallDangerSoft     map[Point]bool
+	NextBallSweep      map[Point]bool // Known part of the next turn's sweep from an observed ball.
+	DashDanger         map[Point]bool
+	DashHits           map[Point][4]int // Number of distinct attackers by strike direction (Directions order).
+	Visits             map[Point]int    // Turns on which a mouse actually ended on the cell.
+	Estimate           Estimate
+	Candidates         []Point
+	Confirmed          []Point
+	Expedition         Expedition
+	ObservedAt         time.Time
+	RoundEndAt         time.Time
+	TurnDuration       time.Duration
 }
 
 // SetCell journals topology changes. Refreshing visibility alone leaves the
@@ -325,7 +331,7 @@ func (w *World) MarkNavDirty(p Point) {
 
 func (w *World) Hazard(p Point, cap int) bool {
 	tr, known := w.TrapsKnown[p]
-	return cap == 0 && w.BallDangerHard[p] > 0 || known && w.TurnNo >= tr.ActiveAgainTurn
+	return BallDamage(w.BallDangerHard[p], cap) > 0 || known && w.TurnNo >= tr.ActiveAgainTurn
 }
 func (w *World) TurnsRemaining() int {
 	if w.RoundEndAt.IsZero() || w.TurnDuration <= 0 {

@@ -102,7 +102,7 @@ func TestTrapReactivationAndBallBounce(t *testing.T) {
 	s.Traps[0].Active = false
 	s.TurnNo = 25
 	frame(&tr, s)
-	if tr.World.Hazard(point{5, 5}, 0) || len(tr.World.BallDangerHard) != 0 {
+	if tr.World.Hazard(point{5, 5}, 0) || !tr.World.Hazard(point{1, 5}, 0) || tr.World.Hazard(point{1, 5}, 1) {
 		t.Fatal("premature hazard at N+5")
 	}
 	s.TurnNo++
@@ -212,13 +212,14 @@ func TestHiddenTrapMoveFallbackUsesEntrance(t *testing.T) {
 	s.TurnNo++
 	s.Moves = []game.MoveResult{
 		{MouseID: "fall", Reason: "trap", Position: &hatch},
-		{MouseID: "warp", Reason: "teleport", Steps: 1, Position: &destination},
+		{MouseID: "warp", Reason: "teleport", Steps: 2, Position: &destination},
 		{MouseID: "no-path", Reason: "teleport", Position: &destination},
 		{MouseID: "event", Reason: "teleport", Position: &destination},
 		{MouseID: "ball", Reason: "trap", Position: &destination},
 	}
 	s.TrapEvents = []game.TrapEvent{{MouseID: "event", Type: "teleport", Position: realEntry}, {MouseID: "ball", Type: "ball", Position: destination}}
 	frame(&tr, s)
+	tr.ApplyLogs([]api.LogMessage{{Message: "mouse fall fell into a hatch"}, {Message: "mouse ball was crushed by a rolling ball"}})
 	want := map[point]string{entry: "teleport", realEntry: "teleport", hatch: "hatch"}
 	if len(tr.World.TrapsKnown) != len(want) {
 		t.Fatal(tr.World.TrapsKnown)
