@@ -60,6 +60,15 @@ func Test18532T172KnownMacroDetour(t *testing.T) {
 		// Warm the same field as the preceding turns of live play.
 		pl.nav.sync(w, phaseConfig(w, c))
 		pl.nav.wave(context.Background(), w)
+		// A host scheduling pause can consume the time slice before the
+		// lone courier gets a single expansion. The observed detour still
+		// fits into one tick's bounded floor search.
+		var paused macroSearch
+		paused.start(&pl.nav, &job{mouse: m, route: pl.routes[m.ID]}, nil)
+		budget := macroMaxExpansionsPerTurn
+		if !paused.expand(context.Background(), &pl.nav, m, &budget, time.Time{}) || paused.head > macroSoloCourierBatch {
+			t.Fatal("single courier abandoned a reachable detour after preemption", paused.head)
+		}
 		d := pl.Decide(context.Background(), w, c)
 		r := pl.routes[m.ID]
 		path := d.Mice[0].Path
@@ -84,7 +93,7 @@ func Test18532T172KnownMacroDetour(t *testing.T) {
 		}
 		// Follow three accepted commands on the frozen observed floor. The
 		// detour initially increases radius, but the walking distance falls.
-		for range 3 {
+		for step := range 3 {
 			oldRem := r.macroRem
 			w.LastAccepted = d.Command
 			w.Mice[0].Position = path[len(path)-1]
@@ -92,6 +101,9 @@ func Test18532T172KnownMacroDetour(t *testing.T) {
 			r.escapeUntil = w.TurnNo + 9
 			d = pl.Decide(context.Background(), w, c)
 			path = d.Mice[0].Path
+			if step == 0 && (oldRem != 84 || r.macroRem != 77) {
+				t.Fatalf("T172 known route: %d -> %d, want 84 -> 77", oldRem, r.macroRem)
+			}
 			if len(path) == 0 || r.macroRem >= oldRem || r.macroGoal != (p{247, 532}) || d.Goals[m.ID].Mode != "macro courier" || r.escapeUntil != 0 {
 				t.Fatalf("lost descending route: %v -> %v, %+v", oldRem, r.macroRem, d.Goals)
 			}
@@ -380,10 +392,10 @@ func Test18531BagApproachesAnd18532MaskedPickup(t *testing.T) {
 		}
 		d := pl.Decide(context.Background(), w, c)
 		m := w.Mice[0]
-		if w.BagBlocked[m.ID][q] == m.InventorySig() {
+		if r := pl.routes[m.ID]; r.lootAttempts[q].deferUntil > w.TurnNo || w.BagBlocked[m.ID][q] == m.InventorySig() {
 			blocked = true
 			if d.Goals[m.ID].Mode == "loot" && d.Goals[m.ID].Target == q {
-				t.Fatal("blocked bag claimed again")
+				t.Fatal("claimed a deferred approach or a confirmed residue")
 			}
 		}
 		if w.TurnNo == 631 {

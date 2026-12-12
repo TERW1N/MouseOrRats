@@ -260,23 +260,13 @@ func (t *Tracker) UpdateTimed(s game.Snapshot, now, end time.Time, cfg game.Conf
 	// Compare loot to the previous observation before clearing visible piles.
 	t.updateLoot(s)
 	for _, p := range s.Cells {
-		c := w.Grid[p]
-		if c.Kind == game.Unknown || c.Kind == game.Wall {
-			c.Kind = game.Floor
-		}
-		c.LastSeenTurn = s.TurnNo
-		w.SetCell(p, c)
+		c := t.observeFloor(p, s.TurnNo)
 		if c.Kind == game.ExitCandidate {
 			t.candidateBase[p] = game.Floor
 		}
 	}
 	for _, m := range s.Mice {
-		c := w.Grid[m.Position]
-		if c.Kind == game.Unknown || c.Kind == game.Wall {
-			c.Kind = game.Floor
-		}
-		c.LastSeenTurn = s.TurnNo
-		w.SetCell(m.Position, c)
+		c := t.observeFloor(m.Position, s.TurnNo)
 		w.Visits[m.Position] = s.TurnNo
 		if m.ImmunityTurns > 0 && c.Kind == game.Spawn {
 			// Immunity is positive proof that the mouse has left the room.
@@ -339,6 +329,20 @@ func (t *Tracker) UpdateTimed(s game.Snapshot, now, end time.Time, cfg game.Conf
 	t.updateScore()
 	t.updateHazards(s.TurnNo - prev.TurnNo)
 	return logs || len(live) > 0 && prev.RoundID == s.RoundID && prev.TurnNo+1 < s.TurnNo
+}
+
+// Visible floor is usually already known. The same lookup supplies the
+// preceding topology, spawn metadata and the observation timestamp update.
+func (t *Tracker) observeFloor(p game.Point, turn int) game.Cell {
+	w := &t.World
+	c := w.Grid[p]
+	if c.Kind == game.Unknown || c.Kind == game.Wall {
+		c.Kind = game.Floor
+		w.MarkNavDirty(p)
+	}
+	c.LastSeenTurn = turn
+	w.Grid[p] = c
+	return c
 }
 
 func liveMouse(mice []game.Mouse, id string) *game.Mouse {

@@ -43,6 +43,14 @@ func (d *dispatch) compareSpawnGoals(j *job, a, b game.Point) int {
 	if order := cmp.Compare(d.spawnGoalRank(j, a), d.spawnGoalRank(j, b)); order != 0 {
 		return order
 	}
+	// When the leading mice have crossed a mouth, reuse the known-safe
+	// exterior landings before sending the rear of the queue into new fog.
+	if safeA, safeB := d.w.OwnSafe[a], d.w.OwnSafe[b]; j.longRoom && safeA != safeB {
+		if safeA {
+			return -1
+		}
+		return 1
+	}
 	if order := cmp.Compare(d.nav.distance(d.nav.index(a)), d.nav.distance(d.nav.index(b))); order != 0 {
 		return order
 	}

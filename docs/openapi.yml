@@ -472,7 +472,7 @@ components:
           example: 7-3f9a1c
         traps:
           type: array
-          description: Rolling balls currently in sight, including disarmed balls. Hatches and teleports are hidden. Omitted when no balls are visible.
+          description: Rolling balls in team sight. A ball can hit each mouse in its path once per turn and keeps rolling after a hit. Hatches and teleports are hidden. Omitted when no balls are visible.
           items:
             $ref: '#/components/schemas/dto.VisibleTrap'
         turnNo:
@@ -491,9 +491,6 @@ components:
     dto.VisibleTrap:
       type: object
       properties:
-        active:
-          type: boolean
-          description: false while a ball that struck a mouse is disarmed
         facing:
           type: string
           description: ball movement direction

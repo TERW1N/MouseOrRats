@@ -11,8 +11,8 @@
 | Роль | Модель / Инструмент | Что делает |
 |---|---|---|
 | **Оркестратор** | **Gemini** (текущий агент) | Стратегия, анализ логов и лидерборда, составление ТЗ (`docs/SPEC_*.md`), контроль приёмки, безопасный деплой. **Не писать крупные куски Go-кода вручную** (экономия токенов). |
-| **Главный кодер** | **Astra 6.2 Max (Fast)** (`gpt-6.2-astra`, `max`, `service_tier="fast"`, `-s workspace-write`; `gpt-6.3-astra` как только появится в CLI / API) | Вся реализация Go-кода, тестов и симулятора строго по утверждённому ТЗ напрямую через `/Users/terwin/.local/bin/codex` (**всегда с `-c service_tier="fast"`**). |
-| **Обязательный ревьюер** | **ТОЛЬКО Astra 6.2/6.3 Ultra / Max (Fast)** (`gpt-6.2-astra`, `ultra` или `max`, `service_tier="fast"`, `-s read-only`, + независимый **Dots / Astra 6.3 Ultra** в GitHub) | **ЖЁСТКОЕ ПРАВИЛО:** каждое новое ТЗ (`docs/SPEC_*.md`) и важное архитектурное решение ОБЯЗАНО пройти ревью **Astra Ultra/Max** ДО передачи в разработку. **Всегда передавать `-c service_tier="fast"` в Codex CLI.** |
+| **Главный кодер** | **ТОЛЬКО Astra 6.3 Persistent Fast** (`gpt-6.3-astra`, `persistent`, `service_tier="fast"`, `-s workspace-write`) | Вся реализация Go-кода, тестов и симулятора строго по утверждённому ТЗ через `/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex` (**всегда `gpt-6.3-astra`, `persistent`, `fast`**). |
+| **Обязательный ревьюер** | **ТОЛЬКО Astra 6.3 Persistent Fast** (`gpt-6.3-astra`, `persistent`, `service_tier="fast"`, `-s read-only`) | **ЖЁСТКОЕ ПРАВИЛО:** каждое новое ТЗ (`docs/SPEC_*.md`) и важное стратегическое/архитектурное решение ОБЯЗАНО пройти ревью **Astra 6.3 Persistent Fast** ДО передачи в разработку — **включая обязательный Red-Team разбор по реальным живым логам (`18545`, `18551`, свежим `18553+`) и сравнению с прошлой версией модели**, чтобы исключить скрытые регрессы. |
 
 - Если Swarm всё же используется по запросу пользователя — всегда печатать актуальные квоты из `swarm{action:"models"}` и ссылку `[Open the Swarm UI](sidecar://swarm/swarm_board/?auto_open=false)`.
 
@@ -43,12 +43,11 @@
      6. Чистая остановка старого `PID` → `mv bin/bot.new bin/bot` → старт ровно одного `bin/bot` → проверка `n429` не растёт, `invalidMoves: 0`, `unknownKeys: []` в `logs/live_summary.json`.
 4. **Инструменты и окружение:**
    - Go: `/opt/homebrew/bin/go`, `/opt/homebrew/bin/gofmt` (**zero external dependencies** — `go.mod` `datsescape` не раздувать!).
-   - Codex CLI: прямой вызов `/Users/terwin/.local/bin/codex` (ChatGPT-аккаунт, т.к. `.env.openai` исчерпан; вызывать `BypassSandbox: true` только на саму команду `codex`; сборку/тесты/скрипты запускать в песочнице). **Всегда передавать `-c service_tier="fast"` по умолчанию для всех Астр в Codex CLI!**
-   - Если `gpt-6.3-astra` станет доступна в нативном CLI (или пополнится API-ключ `.env.openai` для `tools/run_codex.sh`) — использовать её с `-c service_tier="fast"` наравне с `gpt-6.2-astra`.
-   - Пример вызова **ревью (Astra 6.2 Ultra, Fast)**:
-     `/Users/terwin/.local/bin/codex exec -m gpt-6.2-astra -c model_reasoning_effort="ultra" -c service_tier="fast" -c approval_policy="never" -s read-only -C /Users/terwin/Documents/DatsGame --skip-git-repo-check --ephemeral -o <out.md> - < <prompt.md>`
-   - Пример вызова **кодера (Astra 6.2 Max, Fast)**:
-     `/Users/terwin/.local/bin/codex exec -m gpt-6.2-astra -c model_reasoning_effort="max" -c service_tier="fast" -c approval_policy="never" -s workspace-write -C /Users/terwin/Documents/DatsGame --skip-git-repo-check --ephemeral -o <out.md> - < <prompt.md>`
+   - Codex CLI: **ТОЛЬКО** `/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex` с **`-m gpt-6.3-astra -c model_reasoning_effort=persistent -c service_tier=fast`** (вызывать `BypassSandbox: true` только на саму команду `codex`; сборку/тесты/скрипты запускать в песочнице).
+   - Пример вызова **ревью (Astra 6.3 Persistent Fast)**:
+     `/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex exec -m gpt-6.3-astra -c model_reasoning_effort=persistent -c service_tier=fast -c approval_policy=never -s read-only -C /Users/terwin/Documents/DatsGame --skip-git-repo-check --ephemeral -o <out.md> - < <prompt.md>`
+   - Пример вызова **кодера (Astra 6.3 Persistent Fast)**:
+     `/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex exec -m gpt-6.3-astra -c model_reasoning_effort=persistent -c service_tier=fast -c approval_policy=never -s workspace-write -C /Users/terwin/Documents/DatsGame --skip-git-repo-check --ephemeral -o <out.md> - < <prompt.md>`
    - Live Viewer: `http://127.0.0.1:8765/` (`python3 tools/live_viewer.py 8765`, поверх `tools/viewer.html`).
    - Серверы:
      - Тест: `http://games-test.datsteam.dev` (plain HTTP/1.1 Keep-Alive работает и экономит TLS).
@@ -60,7 +59,7 @@
 
 ## 3. Подтверждённые живые правила сервера (главнее устаревшего PDF/Swagger!)
 
-1. **Размер отряда динамический:** сейчас **`5` мышей** (в PDF было 10) — всегда опираться на `len(mice)`.
+1. **Размер отряда и иммунитет (обновлено 12 дек 11:09 МСК, живой `18553-cf4bde`):** сейчас **`7` мышей** (было 5; плотная комната `3×3` `[26..28,519..521]`) — всегда опираться на `len(mice)` и проверять бюджет `< 15 мс/ход` именно на **7 мышах**! Иммунитет после выхода со спавна: **`8` ходов** (`immunityTurns == 7` на первом наблюдаемом внешнем кадре). Подробная сводка передачи — в [`docs/HANDOFF.md`](docs/HANDOFF.md).
 2. **Размер карты и выход:** `/api/arena` отдаёт `"size": [W, H]` (сейчас `[911, 911]`). Точный центр — `[W/2, H/2]`, зона выхода — квадрат **`5×5` (`25` клеток)** вокруг центра. Спавны всегда по краю, выход в центре; стены и проходы меняются между раундами.
 3. **Эвакуация и коллизии:**
    - Сейчас для эвакуации нужно **остановиться** на клетке выхода (организаторы могут разрешить пересечение — назначение разных клеток внутри `5×5` работает в обоих вариантах).

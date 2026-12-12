@@ -12,9 +12,10 @@ const (
 	macroHorizon              = 160
 	macroWindow               = 2*macroHorizon + 3
 	macroMaxExpansionsPerTurn = game.MaxMacroExpansionsPerTurn
-	macroPlanDeadline         = 5 * time.Millisecond
+	macroPlanDeadline         = 1500 * time.Microsecond
 	macroMinSlice             = 750 * time.Microsecond
 	macroFirstBatch           = 320
+	macroSoloCourierBatch     = 2048
 )
 
 type macroNode struct {
@@ -38,6 +39,7 @@ type macroSearch struct {
 	seen                         []uint32
 	gen                          uint32
 	head, best, band             int
+	shortReach                   int
 	score, radius                float64
 	separated                    bool
 	otherGoal                    game.Point
@@ -62,6 +64,10 @@ func (s *macroSearch) start(n *FlatNav, j *job, other *job) {
 	}
 	s.owner, s.origin, s.center, s.navOrigin, s.stride = j.route, j.mouse.Position, n.center, n.origin, n.stride
 	s.radius = radial(s.origin, s.center)
+	s.shortReach = 0
+	if scout(j.mouse) {
+		s.shortReach = 2 * j.mouse.Speed
+	}
 	s.head, s.best, s.band, s.score = 0, -1, -1, math.Inf(-1)
 	s.separated = other != nil
 	s.otherFirst = ""
@@ -149,6 +155,13 @@ func (s *macroSearch) candidate(n *FlatNav, idx int, q game.Point) {
 		score += 0.05 * float64(origin-left-int32(node.depth)*floorCost)
 		if left < potential {
 			score += 8 * s.frontierWeight
+			// Let a fresh opening within two moves compete with a distant
+			// radial target if its walking cost is paid back by the field.
+			// A courier committed to a known detour retains the radial bands.
+			if _, visited := n.world.Visits[q]; !visited && int(node.depth) <= s.shortReach &&
+				gain >= float64(s.shortReach)/2 && origin-left >= int32(node.depth)*floorCost {
+				band = 3
+			}
 		}
 	}
 	// A frontier repeatedly inspected from this pocket is a poor place
@@ -173,11 +186,16 @@ func (s *macroSearch) expand(ctx context.Context, n *FlatNav, m game.Mouse, budg
 	steps := n.world.StepsFor(m)
 	offsets := [4]int{-n.stride, 1, n.stride, -1}
 	localOffsets := [4]int{-macroWindow, 1, macroWindow, -1}
-	// Always allow one bounded batch against the shared node budget. A
-	// scheduler pause before the first node must not erase the whole turn.
+	// A lone loaded courier has no other scout to finish a detour. Give it
+	// one larger, bounded batch before yielding to the soft clock. The
+	// caller's node budget and context cancellation still apply throughout.
+	firstBatch := macroFirstBatch
+	if len(n.world.Mice) == 1 && m.Pocket.Coins >= 3 {
+		firstBatch = macroSoloCourierBatch
+	}
 	first := s.head
 	for s.head < len(s.queue) && *budget > 0 {
-		if (s.head-first)%64 == 0 && (ctx.Err() != nil || s.head-first >= macroFirstBatch && time.Now().After(deadline)) {
+		if (s.head-first)%64 == 0 && (ctx.Err() != nil || s.head-first >= firstBatch && time.Now().After(deadline)) {
 			return false
 		}
 		idx := s.head
@@ -294,6 +312,10 @@ func (d *dispatch) macroWaypoint(j *job) (game.Point, bool) {
 
 func (d *dispatch) macroRole(j *job, search *macroSearch, other *job, budget *int, deadline time.Time, ctx context.Context) bool {
 	r := j.route
+	if d.w.TurnNo < r.flatUntil {
+		search.owner = nil
+		return false
+	}
 	if len(d.jobs) == 1 && scout(j.mouse) && d.directCenterLane(j.mouse.Position) {
 		// The center field and the only forward passage agree. Its regular
 		// prefix also takes the first safe fog step when speed is left.
@@ -326,6 +348,11 @@ func (d *dispatch) macroRole(j *job, search *macroSearch, other *job, budget *in
 	}
 	prevRem := r.macroRem
 	wp, ok := d.macroWaypoint(j)
+	if r.macroNoProgress >= 3 && len(r.macroPath) > 0 {
+		r.yieldMacro(d.w.TurnNo)
+		search.owner = nil
+		return false
+	}
 	// Radial stalls are expected on a detour. A detected closed circuit
 	// overrides it only if the mouse failed to follow the commanded prefix
 	// or actually stopped getting closer along that route.
@@ -337,9 +364,6 @@ func (d *dispatch) macroRole(j *job, search *macroSearch, other *job, budget *in
 	if !ok {
 		if r.escapeUntil > d.w.TurnNo && (r.hasEscapeGoal || len(r.loopSectors) > 0) && len(r.macroPath) == 0 {
 			return false
-		}
-		if r.macroNoProgress >= 3 && len(r.macroPath) > 0 {
-			r.avoidFrontier(r.macroGoal, d.w.TurnNo)
 		}
 		r.macroPath = r.macroPath[:0]
 		if d.nav.index(j.mouse.Position) < 0 {
@@ -374,6 +398,10 @@ func (d *dispatch) macroRole(j *job, search *macroSearch, other *job, budget *in
 	// hazard which just forced a detour. Prefer a reachable way around it
 	// when the local field also says the proposed landing loses ground.
 	m, n := j.mouse, d.nav
+	if (!followed || r.macroRem >= prevRem) && d.shorterOpening(j, wp) {
+		r.yieldMacro(d.w.TurnNo)
+		return false
+	}
 	if (!followed || r.macroPath[0] == m.Position) && d.w.TurnNo-r.progressTurn >= 10 &&
 		radial(m.Position, n.center)-radial(r.macroGoal, n.center) < 20 &&
 		n.distance(n.index(wp)) >= n.distance(n.index(m.Position)) && d.barrierAhead(m) {
@@ -389,6 +417,66 @@ func (d *dispatch) macroRole(j *job, search *macroSearch, other *job, budget *in
 	}
 	d.claim(j, mode, wp)
 	return true
+}
+
+// Compare walking costs from the current position. Let the local field take
+// a different, unexplored opening when it saves at least two turns and the
+// opening itself is within two moves. A known detour out of a cul-de-sac
+// remains committed if there is no downhill passage on another branch.
+func (d *dispatch) shorterOpening(j *job, waypoint game.Point) bool {
+	r, s, n := j.route, j.search, d.nav
+	if r.macroRem <= localRadius {
+		return false
+	}
+	start, goal := n.distance(n.index(j.mouse.Position)), n.distance(n.index(r.macroGoal))
+	if start == unreachable || goal == unreachable {
+		return false
+	}
+	speed := max(1, j.mouse.Speed)
+	cutoff := goal + int32((r.macroRem-2*speed)*floorCost)
+	first := s.firstDir[s.slot(waypoint)]
+	for _, slot := range s.order[1:s.count] {
+		steps := s.localDist[slot]
+		if steps > int32(2*speed) {
+			break
+		}
+		if s.firstDir[slot] == first {
+			continue
+		}
+		q := s.point(int(slot))
+		id := n.index(q)
+		left := n.distance(id)
+		if left >= start || left+steps*floorCost >= cutoff || !d.freshOpening(q, id) || r.ignoredFrontier(q, d.w.TurnNo) {
+			continue
+		}
+		if d.free(j.mouse, q) {
+			return true
+		}
+	}
+	return false
+}
+
+// An unvisited edge of known floor opens a shortcut only if the next
+// unknown step itself goes downhill. A side wall in fog is not evidence.
+func (d *dispatch) freshOpening(q game.Point, id int) bool {
+	n := d.nav
+	if _, tried := d.w.Visits[q]; tried || !n.passable(id) || n.cellKind[id] != game.Floor {
+		return false
+	}
+	left := n.distance(id)
+	for _, off := range [...]int{-n.stride, 1, n.stride, -1} {
+		i := id + off
+		if n.cellKind[i] == game.Unknown && n.passable(i) && !n.isPinch(i) && n.distance(i) < left {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *routeState) yieldMacro(turn int) {
+	r.avoidFrontier(r.macroGoal, turn)
+	r.macroPath = r.macroPath[:0]
+	r.flatUntil, r.flatFallbacks = turn+6, r.flatFallbacks+1
 }
 
 func (d *dispatch) directCenterLane(pos game.Point) bool {
@@ -580,7 +668,13 @@ func (d *dispatch) assignMacro(searches *[2]macroSearch, started time.Time, ctx 
 			break
 		}
 		selected[slot] = best
-		assigned := d.macroRole(best, &searches[slot], leader, &budget, deadline, ctx)
+		available := budget
+		if len(d.jobs) >= 7 && limit == 2 && slot == 0 {
+			available = (budget + 1) / 2
+		}
+		left := available
+		assigned := d.macroRole(best, &searches[slot], leader, &left, deadline, ctx)
+		budget -= available - left
 		if !assigned && slot > 0 {
 			selected[slot] = nil
 			break

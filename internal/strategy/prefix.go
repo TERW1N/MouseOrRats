@@ -10,6 +10,10 @@ import (
 // Keep a complete independent command before doing any work proportional to
 // map size. Returning the whole fallback also preserves its endpoint reservations.
 func (d *dispatch) fallback() game.TickDecision {
+	return arenaOrder(d.fallbackFor(miceByID(d.w.Mice)), d.w.Mice)
+}
+
+func (d *dispatch) fallbackFor(mice []game.Mouse) game.TickDecision {
 	w := d.w
 	// Fallback and normal dispatch are alternative commands. Their
 	// independent reservations must never influence one another.
@@ -26,7 +30,7 @@ func (d *dispatch) fallback() game.TickDecision {
 			center = *d.cfg.PriorCenter
 		}
 	}
-	for _, m := range w.Mice {
+	for _, m := range mice {
 		if m.HP <= 0 {
 			continue
 		}
@@ -636,7 +640,8 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 					switch {
 					case l.Cheese > 0 || l.Cap > 0:
 						score -= 52
-					case l.Bag && d.w.BagBlocked[m.ID][q] != m.InventorySig():
+					case l.Bag && (j.route == nil || j.route.lootAttempts[q].deferUntil <= d.w.TurnNo) &&
+						d.w.BagBlocked[m.ID][q] != m.InventorySig() && !d.riskyBag(m, q, distance(id, q) >= originCost):
 						score -= 28
 					}
 				}

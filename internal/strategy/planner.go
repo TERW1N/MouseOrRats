@@ -27,6 +27,7 @@ type job struct {
 	mouse            game.Mouse
 	search           *localSearch
 	spawn, returning bool
+	longRoom         bool
 	claimed          bool
 	macroScout       bool
 	mode             string
@@ -61,9 +62,43 @@ func phaseConfig(w *game.World, cfg game.Config) game.Config {
 	return cfg
 }
 
+// Reserve in ID order while preserving the wire order of the public command.
+func miceByID(mice []game.Mouse) []game.Mouse {
+	compare := func(a, b game.Mouse) int { return cmp.Compare(a.ID, b.ID) }
+	if slices.IsSortedFunc(mice, compare) {
+		return mice
+	}
+	ordered := slices.Clone(mice)
+	slices.SortFunc(ordered, compare)
+	return ordered
+}
+
+func arenaOrder(d game.TickDecision, mice []game.Mouse) game.TickDecision {
+	next := 0
+	for _, m := range mice {
+		if m.HP <= 0 || next >= len(d.Mice) {
+			continue
+		}
+		for i := next; i < len(d.Mice); i++ {
+			if d.Mice[i].ID == m.ID {
+				d.Mice[next], d.Mice[i] = d.Mice[i], d.Mice[next]
+				next++
+				break
+			}
+		}
+	}
+	return d
+}
+
 func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) game.TickDecision {
 	started := time.Now()
 	cfg = phaseConfig(w, cfg)
+	// A fresh squad respawns at the same doorway with the earlier survey
+	// intact. After a fruitless expedition, let the local field lead one
+	// expedition through that accumulated floor before trying macro again.
+	if len(w.Mice) > 1 && len(w.Confirmed) == 0 && w.Expedition.Score == 0 && w.Expedition.Completed%2 == 1 {
+		cfg.EnableMacroNav = false
+	}
 	d := dispatch{w: w, cfg: cfg, nav: &p.nav, bypass: &p.bypass, ends: make(map[game.Point]string), targets: make(map[game.Point]bool),
 		result: game.TickDecision{Command: game.Command{RoundID: w.RoundID, TurnNo: w.TurnNo, Mice: []game.MouseAction{}}, Goals: make(map[string]game.Goal)}}
 	p.syncRoutes(w)
@@ -86,14 +121,15 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 	for _, e := range w.Enemy {
 		d.ends[e.Position] = "enemy/" + e.ID
 	}
-	fallback := d.fallback()
+	mice := miceByID(w.Mice)
+	fallback := d.fallbackFor(mice)
 	if ctx.Err() != nil {
-		return fallback
+		return arenaOrder(fallback, w.Mice)
 	}
 	p.nav.sync(w, cfg)
 	p.nav.wave(ctx, w)
 	if ctx.Err() != nil {
-		return fallback
+		return arenaOrder(fallback, w.Mice)
 	}
 	d.fieldReady = true
 	if len(p.local) < len(w.Mice) {
@@ -101,7 +137,7 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 	}
 	longest, cargo := 0, 0
 	defending := false
-	for i, m := range w.Mice {
+	for i, m := range mice {
 		if m.HP <= 0 {
 			continue
 		}
@@ -167,7 +203,7 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 		d.jobs = append(d.jobs, j)
 	}
 	if ctx.Err() != nil {
-		return fallback
+		return arenaOrder(fallback, w.Mice)
 	}
 	e, k := w.Expedition, len(d.jobs)
 	d.matchNearby(true)
@@ -221,16 +257,16 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 	d.assignBranches()
 	for i := range d.jobs {
 		if ctx.Err() != nil {
-			return fallback
+			return arenaOrder(fallback, w.Mice)
 		}
 		if d.result.Mice[i].ID == "" {
 			d.move(i)
 		}
 	}
 	if ctx.Err() != nil {
-		return fallback
+		return arenaOrder(fallback, w.Mice)
 	}
-	return d.result
+	return arenaOrder(d.result, w.Mice)
 }
 
 // The order of simultaneous hits is unknown. One armor charge absorbs one
@@ -385,6 +421,7 @@ func (d *dispatch) release(j *job) {
 func (d *dispatch) matchNearby(spawn bool) {
 	options := make([][]game.Point, len(d.jobs))
 	var mice []int
+	distantMouth := false
 	for i := range d.jobs {
 		j := &d.jobs[i]
 		if j.mode != "" || j.spawn != spawn || !spawn && !j.returning {
@@ -392,12 +429,19 @@ func (d *dispatch) matchNearby(spawn bool) {
 		}
 		m, s := j.mouse, j.search
 		if spawn {
+			for id, start := range d.w.MouseSpawnStart {
+				if d.w.MouseSpawnGroup[id] == d.w.MouseSpawnGroup[m.ID] && start.Dist(d.w.MouseSpawnStart[m.ID]) > m.Speed {
+					j.longRoom = true
+					break
+				}
+			}
 			// With a proven exit in the local tree, advance to that exit
 			// even when a rear mouse needs two turns to cross the room.
 			rankLimit := outwardFog
 			for _, slot := range s.order[1:s.count] {
 				if s.crossed[slot] && d.w.Grid[s.point(int(slot))].Kind != game.Unknown {
 					rankLimit = confirmedOutside
+					distantMouth = distantMouth || j.longRoom && int(s.localDist[slot]) > m.Speed
 					break
 				}
 			}
@@ -428,7 +472,9 @@ func (d *dispatch) matchNearby(spawn bool) {
 	if len(mice) == 0 {
 		return
 	}
-	if !spawn {
+	// Clear the front of a long room first. Rear mice can then use the
+	// scarce forward landings instead of reserving cells back in the room.
+	if !spawn || distantMouth {
 		slices.SortStableFunc(mice, func(a, b int) int {
 			return cmp.Compare(d.jobs[a].search.steps(options[a][0]), d.jobs[b].search.steps(options[b][0]))
 		})
@@ -503,7 +549,8 @@ func (d *dispatch) allocateLoot(criticalOnly bool) {
 		if r != nil && r.pursuitTurn == d.w.TurnNo-1 && r.pursuitSteps > 0 && (!criticalOnly || r.pursuitCritical) &&
 			trackApproach {
 			q := r.pursuit
-			if steps := j.search.steps(q); steps > 0 && steps < r.pursuitSteps && !d.targets[q] && d.free(j.mouse, q) && !d.noSafeFacing(j.mouse, q) && d.lootValue(j.mouse, q, 0) > 0 {
+			detour, _ := d.detour(j, q)
+			if steps := j.search.steps(q); steps > 0 && steps < r.pursuitSteps && r.lootAttempts[q].deferUntil <= d.w.TurnNo && !d.targets[q] && d.free(j.mouse, q) && !d.noSafeFacing(j.mouse, q) && !d.riskyBag(j.mouse, q, detour > 1) && d.lootValue(j.mouse, q, 0) > 0 {
 				r.pursuitTurn, r.pursuitSteps = d.w.TurnNo, steps
 				d.claim(j, "loot", q)
 				continue
@@ -514,7 +561,7 @@ func (d *dispatch) allocateLoot(criticalOnly bool) {
 				return
 			}
 			detour, ok := d.detour(j, p)
-			if !ok || p == j.mouse.Position || d.w.BallDangerHard[p] != 0 || d.noSafeFacing(j.mouse, p) {
+			if !ok || p == j.mouse.Position || d.w.BallDangerHard[p] != 0 || d.noSafeFacing(j.mouse, p) || d.riskyBag(j.mouse, p, detour > 1) {
 				return
 			}
 			loot := d.w.Loot[p]
@@ -689,7 +736,6 @@ func (d *dispatch) lootValue(m game.Mouse, p game.Point, detour float64) float64
 		}
 		if m.Pocket.Coins >= coins && m.Equipment.Boots > 0 && m.Equipment.Belt > 0 && m.Equipment.Armor > 0 &&
 			(m.Equipment.Cap > 0 || l.Cap == 0 && !unknownBag(l)) && l.Cheese == 0 {
-			d.w.BlockBag(m, p)
 			eligible = false
 		}
 		if eligible {
@@ -732,6 +778,14 @@ func (d *dispatch) lootValue(m game.Mouse, p game.Point, detour float64) float64
 		v += w.Boots
 	}
 	return v * math.Pow(.9, float64(max(0, age)))
+}
+
+func (d *dispatch) riskyBag(m game.Mouse, p game.Point, offRoute bool) bool {
+	if !d.cfg.AvoidMaskedBagDetours || !offRoute || m.HP > 50 || m.Equipment.Cap > 0 || m.Pocket.Coins < 2 {
+		return false
+	}
+	l := d.w.Loot[p]
+	return l.HiddenBag && !d.w.OwnSafe[p] && (l.Loose == nil || *l.Loose == (game.Inventory{}))
 }
 
 func (d *dispatch) nearest(j *job, cells []game.Point) (game.Point, bool) {
@@ -986,7 +1040,7 @@ func (d *dispatch) pickupOnPath(j *job) []game.Point {
 		}
 		q := j.search.point(int(slot))
 		l, ok := d.w.Loot[q]
-		if !ok || l.LastSeenTurn != d.w.TurnNo || d.targets[q] && q != j.target || !d.free(m, q) ||
+		if !ok || l.LastSeenTurn != d.w.TurnNo || j.route.lootAttempts[q].deferUntil > d.w.TurnNo || d.targets[q] && q != j.target || !d.free(m, q) ||
 			d.softDash(m, q) || d.w.BallDangerSoft[q] || d.w.CautionAt(q) {
 			continue
 		}
@@ -1043,7 +1097,7 @@ func (d *dispatch) pickupOnPath(j *job) []game.Point {
 		if banking && radial(q, d.nav.center)+1 >= radial(m.Position, d.nav.center) && !needsSupplies(m) {
 			continue
 		}
-		if score <= best || !direct && (deviation > 2 || j.returning && !roomsLeft) {
+		if score <= best || !direct && (deviation > 2 || j.returning && !roomsLeft) || d.riskyBag(m, q, !direct) {
 			continue
 		}
 		candidate := j.search.path(q, m.Speed)

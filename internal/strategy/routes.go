@@ -84,6 +84,7 @@ type routeState struct {
 	macroGoal                            game.Point
 	macroFirst                           game.Dir
 	macroRem, macroTurn, macroNoProgress int
+	flatUntil, flatFallbacks             int
 	wasScout                             bool
 	soloSince                            int
 	soloActive                           bool
@@ -162,6 +163,7 @@ func (p *Planner) syncRoutes(w *game.World) {
 			r.soloActive = false
 			r.bankActive = false
 			r.macroPath = r.macroPath[:0]
+			r.flatUntil = 0
 			r.macroGoal, r.macroFirst = game.Point{}, ""
 			for i := range p.macro {
 				if p.macro[i].owner == r {
@@ -219,6 +221,9 @@ func (p *Planner) syncRoutes(w *game.World) {
 			r.CollisionStreak = 0
 		}
 		period := r.observeEnd(&p.nav, w, m)
+		if period >= 2 && len(r.macroPath) > 0 {
+			r.yieldMacro(w.TurnNo)
+		}
 		r.StallStreak++
 		r.best = min(r.best, dist)
 		if r.checkpoint-r.best >= 4 {
@@ -264,7 +269,7 @@ func (r *routeState) observeEnd(n *FlatNav, w *game.World, m game.Mouse) int {
 		i := n.index(q)
 		if n.world == w && i >= 0 && n.cellKind[i] == game.Unknown && w.Grid[q].Kind != game.Unknown {
 			delete(r.loopSectors, sector(q))
-			if m.Position.Dist(q) <= localRadius {
+			if w.Grid[q].Kind != game.Wall && m.Position.Dist(q) <= localRadius {
 				r.discoveries++
 			}
 		}
@@ -450,6 +455,9 @@ func (d *dispatch) assignBranches() {
 	for i := range d.jobs {
 		j := &d.jobs[i]
 		r, m := j.route, j.mouse
+		if j.macroScout && len(r.macroPath) > 0 {
+			anchors = append(anchors, r.macroGoal, j.target)
+		}
 		if !r.anchored {
 			continue
 		}
@@ -463,7 +471,7 @@ func (d *dispatch) assignBranches() {
 	for i := range d.jobs {
 		j := &d.jobs[i]
 		r, m, s := j.route, j.mouse, j.search
-		if j.mode != "" || j.spawn || d.hasMacroLeader() && !j.macroScout || !scout(m) || m.Position.Dist(d.nav.center) <= localRadius {
+		if j.mode != "" || j.spawn || !scout(m) || m.Position.Dist(d.nav.center) <= localRadius {
 			continue
 		}
 		if !r.anchored {
@@ -567,7 +575,7 @@ func (d *dispatch) escortCouriers() {
 				continue
 			}
 			steps := s.steps(peer.Position)
-			if steps < 0 || steps >= nearest {
+			if steps < 0 || steps > nearest || steps == nearest && (leader.ID == "" || peer.ID >= leader.ID) {
 				continue
 			}
 			if d.nav.distance(d.nav.index(peer.Position)) > start+int32(m.Speed*floorCost) {
@@ -637,8 +645,11 @@ func (r *routeState) observeBag(w *game.World, m game.Mouse) {
 		return
 	}
 	r.bagFailures++
-	if r.bagFailures >= 2 || dist == 0 {
-		w.BlockBag(m, p)
+	if r.bagFailures >= 2 && dist > 0 {
+		if r.lootAttempts == nil {
+			r.lootAttempts = make(map[game.Point]lootAttempt)
+		}
+		r.lootAttempts[p] = lootAttempt{turn: w.TurnNo, deferUntil: w.TurnNo + 8}
 	}
 }
 

@@ -167,7 +167,7 @@ func navigationArea(w *game.World, cfg game.Config) (center game.Point, radius f
 		} else if cfg.PriorCenter != nil {
 			center = *cfg.PriorCenter
 		} else if len(w.Mice) > 0 {
-			center = w.Mice[0].Position
+			center = miceByID(w.Mice)[0].Position
 		}
 	}
 	if radius <= 0 {
@@ -618,6 +618,44 @@ func (n *FlatNav) reachesPinchBoundary(ctx context.Context, start int) bool {
 		return false
 	}
 	n.probes++
+	// Open fog often has a direct path to the strict boundary. Prove
+	// connectivity along either bend before flooding an entire component.
+	origin := n.point(start)
+	nearest := n.pinchSeeds[0].cell
+	best := origin.Dist(n.point(nearest))
+	for k, seed := range n.pinchSeeds[1:] {
+		if k&255 == 0 && ctx.Err() != nil {
+			return false
+		}
+		if d := origin.Dist(n.point(seed.cell)); d < best {
+			best, nearest = d, seed.cell
+		}
+	}
+	goal := n.point(nearest)
+	for _, horizontalFirst := range [...]bool{true, false} {
+		p, i := origin, start
+		for p != goal {
+			if p[0] != goal[0] && (horizontalFirst || p[1] == goal[1]) {
+				dx := 1
+				if p[0] > goal[0] {
+					dx = -1
+				}
+				p[0], i = p[0]+dx, i+dx
+			} else {
+				dy := 1
+				if p[1] > goal[1] {
+					dy = -1
+				}
+				p[1], i = p[1]+dy, i+dy*n.stride
+			}
+			if n.cost[i] == 0 || n.cellKind[i] == game.Spawn || n.dist[i] < 0 {
+				break
+			}
+			if i == nearest {
+				return true
+			}
+		}
+	}
 	n.probeQueue = append(n.probeQueue[:0], start)
 	n.pinchState[start] = pinchProbed
 	for k := 0; k < len(n.probeQueue); k++ {
@@ -675,7 +713,8 @@ func (n *FlatNav) selectPinchMode(ctx context.Context, w *game.World) {
 // distance, then pays its own entry weight. Feeding seeds in time order keeps
 // distant offers out of earlier Dial revolutions. Strict labels stay final.
 func (n *FlatNav) settle(ctx context.Context, w *game.World, queued int, limit int32, seeds []pinchSeed) bool {
-	offsets := [4]int{-n.stride, 1, n.stride, -1}
+	stride := n.stride
+	offsets := [4]int{-stride, 1, stride, -1}
 	dist := n.dist
 	for current := int32(1); (queued > 0 || len(seeds) > 0) && current <= limit; current++ {
 		if queued == 0 {
@@ -706,6 +745,7 @@ func (n *FlatNav) settle(ctx context.Context, w *game.World, queued int, limit i
 		// their tails locally instead of writing slice headers per cell.
 		floorBucket, fogBucket := (current+floorCost)&(bucketCount-1), (current+fogCost)&(bucketCount-1)
 		floor, fog := n.buckets[floorBucket], n.buckets[fogBucket]
+		previous := len(floor) + len(fog)
 		offer := func(j int, weight int32) {
 			if weight&pinchFlag != 0 && !n.relaxedPinch {
 				dist[j] = 0
@@ -731,8 +771,8 @@ func (n *FlatNav) settle(ctx context.Context, w *game.World, queued int, limit i
 				weight &^= spawnFlag | pinchFlag
 				dest := (current + weight) & (bucketCount - 1)
 				n.buckets[dest] = append(n.buckets[dest], v)
+				queued++
 			}
-			queued++
 		}
 		for _, id := range batch {
 			i := int(id)
@@ -749,19 +789,20 @@ func (n *FlatNav) settle(ctx context.Context, w *game.World, queued int, limit i
 			}
 			// Most neighbours have already received an offer. The four
 			// direct probes avoid a variable-length loop on every maze cell.
-			if j := i - n.stride; dist[j] > 0 {
+			if j := i - stride; dist[j] > 0 {
 				offer(j, dist[j])
 			}
 			if j := i + 1; dist[j] > 0 {
 				offer(j, dist[j])
 			}
-			if j := i + n.stride; dist[j] > 0 {
+			if j := i + stride; dist[j] > 0 {
 				offer(j, dist[j])
 			}
 			if j := i - 1; dist[j] > 0 {
 				offer(j, dist[j])
 			}
 		}
+		queued += len(floor) + len(fog) - previous
 		n.buckets[floorBucket], n.buckets[fogBucket], n.buckets[b] = floor, fog, batch[:0]
 		n.settledThrough = max(n.settledThrough, current)
 		if len(n.mouseCells) > 0 {
