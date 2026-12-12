@@ -23,7 +23,7 @@ func (e *Engine) Snapshot(ti int) game.Snapshot {
 	seen := make(map[point]bool)
 	var cells []point
 	observers := make([][]string, len(e.units))
-	for _, u := range e.units[ti*squad : (ti+1)*squad] {
+	for _, u := range e.roster(ti) {
 		if !u.live {
 			continue
 		}

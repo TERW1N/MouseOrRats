@@ -302,6 +302,11 @@ func (a *arena) makeHardRooms(teams int, offset float64, firstShape int, o *Over
 			mid := a.center.Add(point{int(math.Round(float64(a.radius-5) * c)), int(math.Round(float64(a.radius-5) * s))})
 			at := func(d, k int) point { return mid.Add(point{d*in[0] + k*side[0], d*in[1] + k*side[1]}) }
 			depth, width := hardRoomShape(shape)
+			// Synthetic seven-person variants: enlarge only the short line.
+			// Reserve its full footprint before checking and carving the single door.
+			if a.seven && shape == hardRoomFive {
+				width = 7
+			}
 			var rm room
 			rm.door = at(1, 0)
 			valid := true
@@ -329,6 +334,10 @@ func (a *arena) makeHardRooms(teams int, offset float64, firstShape int, o *Over
 				// two-lane envelope; the full room body is a hypothesis.
 				for _, slot := range [...]point{{1, 2}, {1, 5}, {1, 0}, {1, 7}, {0, 8}} {
 					rm.hardSlots = append(rm.hardSlots, at(slot[0]-1, slot[1]-4))
+				}
+				if a.seven {
+					// Two free positions on the rear row; no extra RNG draws.
+					rm.hardSlots = append(rm.hardSlots, at(-1, -4), at(-1, -3))
 				}
 			}
 			// Widen immediately outside the door, on the rim only.

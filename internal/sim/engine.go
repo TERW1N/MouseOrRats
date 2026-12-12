@@ -14,6 +14,8 @@ import (
 )
 
 type Rules struct {
+	// First external observation after leaving a room; zero selects the profile default.
+	SpawnImmunity        int
 	BallHitsStationary   bool
 	BallDisarmTurns      int
 	OmitStaticTrapEvents bool
@@ -75,6 +77,7 @@ type Engine struct {
 	board                    *arena
 	rules                    Rules
 	turn, last, our          int
+	squadSize                int
 	roundID                  string
 	teams                    []team
 	units                    []unit
@@ -101,8 +104,15 @@ func NewEngine(o Options, ourTeams int, overlay *Overlay) (*Engine, error) {
 }
 
 func newEngine(a *arena, seed int64, turns int, names []string, our int, rules Rules) *Engine {
-	e := &Engine{board: a, turn: 1, last: turns, roundID: fmt.Sprintf("sim-%d", seed), our: our, rules: rules,
-		teams: make([]team, len(names)), units: make([]unit, squad*len(names)), occ: make(map[point]int), ids: make(map[string]int), views: make(map[viewKey][]point),
+	width := squad
+	if a.seven {
+		width = 7
+		if rules.SpawnImmunity == 0 {
+			rules.SpawnImmunity = 7
+		}
+	}
+	e := &Engine{board: a, squadSize: width, turn: 1, last: turns, roundID: fmt.Sprintf("sim-%d", seed), our: our, rules: rules,
+		teams: make([]team, len(names)), units: make([]unit, width*len(names)), occ: make(map[point]int), ids: make(map[string]int), views: make(map[viewKey][]point),
 		initialSpawns: stream(seed, 5), resources: stream(seed, 7)}
 	for i, name := range names {
 		e.teams[i].Name = name
@@ -119,6 +129,11 @@ func newEngine(a *arena, seed int64, turns int, names []string, our int, rules R
 	}
 	return e
 }
+
+func (e *Engine) roster(ti int) []unit {
+	return e.units[ti*e.squadSize : (ti+1)*e.squadSize]
+}
+
 func (e *Engine) spawnTeam(ti, turn int) {
 	var free []int
 	for j, r := range e.board.rooms {
@@ -148,8 +163,8 @@ func (e *Engine) spawnTeam(ti, turn int) {
 	rng.Shuffle(len(cells), func(i, j int) { cells[i], cells[j] = cells[j], cells[i] })
 	t := &e.teams[ti]
 	t.start, t.respawn, t.tripLoss = turn, 0, 0
-	for j := range squad {
-		i := ti*squad + j
+	for j := range e.squadSize {
+		i := ti*e.squadSize + j
 		var id string
 		if e.board.hard {
 			id = e.units[i].ID
@@ -165,7 +180,7 @@ func (e *Engine) spawnTeam(ti, turn int) {
 		e.occ[cells[j]] = i
 	}
 	if e.board.hard && turn > 1 {
-		e.logTeam(t, "no mice left in the maze — respawned 5 in respawn room %d", e.board.spawn(cells[0]))
+		e.logTeam(t, "no mice left in the maze — respawned %d in respawn room %d", e.squadSize, e.board.spawn(cells[0]))
 	}
 }
 
@@ -198,7 +213,7 @@ func (e *Engine) recordHardObservation() {
 		if t.explored == nil {
 			t.explored = make([]bool, len(e.board.floor))
 		}
-		for _, u := range e.units[ti*squad : (ti+1)*squad] {
+		for _, u := range e.roster(ti) {
 			if !u.live {
 				continue
 			}

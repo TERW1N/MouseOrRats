@@ -56,6 +56,7 @@ type ball struct {
 
 type arena struct {
 	live, hard   bool
+	seven        bool
 	finals       bool
 	size, radius int
 	center       point
@@ -349,7 +350,8 @@ func (a *arena) protectedFloor() []bool {
 
 func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, profile string) (*arena, error) {
 	a := newArena(size)
-	a.finals = profile == "live-finals"
+	a.seven = profile == ProfileFinals7
+	a.finals = IsFinals(profile)
 	a.hard = profile == "live-hard" || a.finals
 	a.live = profile == "live" || a.hard
 	geom := stream(seed, 1)
@@ -374,6 +376,9 @@ func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, p
 	}
 	a.distances()
 	for _, rm := range a.rooms {
+		if a.seven && len(rm.placementCells()) < 7 {
+			return nil, fmt.Errorf("spawn at %v cannot fit seven mice", rm.door)
+		}
 		if a.dist[a.index(rm.door)] < 0 {
 			return nil, fmt.Errorf("spawn at %v disconnected from exit", rm.door)
 		}
