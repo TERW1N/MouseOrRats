@@ -1,0 +1,287 @@
+--- a/cmd/sim/main.go
++++ b/cmd/sim/main.go
+@@ -77,6 +77,8 @@
+ 	fs := flag.NewFlagSet("sim", flag.ContinueOnError)
+ 	fs.SetOutput(stderr)
+ 	fs.StringVar(&o.Profile, "profile", o.Profile, "map and rules profile: default, live, live-hard or live-finals")
++	fs.BoolVar(&o.FinalsProtectEntrances, "finals-protect-entrances", false, "retain stock entrances in the two-wide experiment")
++	fs.BoolVar(&o.FinalsTwoWide, "finals-two-wide", false, "experimental two-cell maze pads (live-finals only)")
+ 	fs.IntVar(&o.FinalsMirrors, "mirror", 0, "number of opposing clones of our-0 (live-finals only)")
+ 	fs.StringVar(&o.Strategy, "strategy", o.Strategy, "our-0 stack: v11 or v12")
+ 	fs.BoolVar(&o.MeasureTurns, "timing", true, "measure elapsed time of each complete simulator turn")
+@@ -200,6 +202,9 @@
+ 		defer os.Remove(f.Name())
+ 		w = f
+ 	}
++	if o.FinalsTwoWide {
++		fmt.Fprintf(out, "Experimental finals geometry: two-wide (stock entrances: %t)\n", o.FinalsProtectEntrances)
++	}
+ 	result, err := sim.Run(ctx, o, configs, overlay, w)
+ 	if f != nil {
+ 		err = errors.Join(err, f.Close())
+--- a/internal/sim/engine.go
++++ b/internal/sim/engine.go
+@@ -93,7 +93,7 @@
+ 	if err := o.validate(ourTeams); err != nil {
+ 		return nil, err
+ 	}
+-	a, err := generateProfile(o.Diameter, o.Teams, o.Seed, o.Densities, overlay, o.Profile)
++	a, err := generateProfileGeometry(o.Diameter, o.Teams, o.Seed, o.Densities, overlay, o.Profile, o.FinalsTwoWide, o.FinalsProtectEntrances)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+--- a/internal/sim/mapgen.go
++++ b/internal/sim/mapgen.go
+@@ -55,19 +55,23 @@
+ }
+ 
+ type arena struct {
+-	live, hard   bool
+-	finals       bool
+-	size, radius int
+-	center       point
+-	floor        []bool
+-	group        []int32
+-	dist         []int32
+-	rooms        []room
+-	traps        map[point]game.Trap
+-	balls        []ball
+-	loose        map[point]game.Inventory
+-	bags         map[point][]bag
+-	supply       [3][]point // rich (finals: inner), other (finals: peripheral), all eligible
++	finalsTwoWide    bool
++	captureRoomLanes bool
++	roomLanes        []point
++	finalsWidePads   []bool
++	live, hard       bool
++	finals           bool
++	size, radius     int
++	center           point
++	floor            []bool
++	group            []int32
++	dist             []int32
++	rooms            []room
++	traps            map[point]game.Trap
++	balls            []ball
++	loose            map[point]game.Inventory
++	bags             map[point][]bag
++	supply           [3][]point // rich (finals: inner), other (finals: peripheral), all eligible
+ }
+ 
+ func newArena(size int) *arena {
+@@ -348,8 +352,14 @@
+ }
+ 
+ func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, profile string) (*arena, error) {
++	return generateProfileGeometry(size, teams, seed, rates, o, profile, false, false)
++}
++
++func generateProfileGeometry(size, teams int, seed int64, rates Densities, o *Overlay, profile string, finalsTwoWide, finalsProtectEntrances bool) (*arena, error) {
+ 	a := newArena(size)
+ 	a.finals = profile == "live-finals"
++	a.finalsTwoWide = finalsTwoWide && a.finals && !finalsProtectEntrances
++	a.captureRoomLanes = finalsTwoWide && a.finals && finalsProtectEntrances
+ 	a.hard = profile == "live-hard" || a.finals
+ 	a.live = profile == "live" || a.hard
+ 	geom := stream(seed, 1)
+@@ -357,6 +367,9 @@
+ 	if a.hard {
+ 		a.hardMaze(geom)
+ 		roomErr = a.makeHardRooms(teams, geom.Float64()*2*math.Pi, geom.IntN(hardRoomShapes), o)
++		if roomErr == nil && a.captureRoomLanes {
++			a.narrowKeepingEntrances(seed)
++		}
+ 	} else {
+ 		a.maze(geom)
+ 		roomErr = a.makeRooms(teams, geom.Float64()*2*math.Pi, o)
+--- a/internal/sim/mapgen_hard.go
++++ b/internal/sim/mapgen_hard.go
+@@ -32,7 +32,8 @@
+ 			}
+ 			i := y*n + x
+ 			pads[i] = 3
+-			if rng.IntN(20) == 0 {
++			if rng.IntN(20) == 0 || a.finalsTwoWide && (a.finalsWidePads == nil ||
++				a.radius > 32 && sq(p.Sub(a.center)) < (a.radius-32)*(a.radius-32) && !a.finalsWidePads[a.index(p)]) {
+ 				pads[i] = 2
+ 			}
+ 			dsu[i] = i
+@@ -366,6 +367,9 @@
+ 				a.carve(p)
+ 				reserved[a.index(p)] = true
+ 			}
++			if a.captureRoomLanes {
++				a.roomLanes = append(a.roomLanes, lanes...)
++			}
+ 			a.rooms = append(a.rooms, rm)
+ 			if len(a.rooms) == wanted {
+ 				return nil
+@@ -388,3 +392,32 @@
+ 	}
+ 	return x
+ }
++
++// Narrow entire pads, not individual cells at a radial seam. Generate and
++// retain the original rooms/lanes before rebuilding the underlying maze.
++func (a *arena) narrowKeepingEntrances(seed int64) {
++	a.finalsWidePads = make([]bool, len(a.floor))
++	for _, p := range a.roomLanes {
++		for dx := -7; dx <= 7; dx++ {
++			for dy := -7; dy <= 7; dy++ {
++				q := p.Add(point{dx, dy})
++				if a.inSquare(q) {
++					a.finalsWidePads[a.index(q)] = true
++				}
++			}
++		}
++	}
++	clear(a.floor)
++	a.finalsTwoWide = true
++	a.hardMaze(stream(seed, 1))
++	for _, r := range a.rooms {
++		for _, p := range r.spawnCells() {
++			a.carve(p)
++		}
++	}
++	for _, p := range a.roomLanes {
++		a.carve(p)
++	}
++	a.finalsWidePads = nil
++	a.captureRoomLanes = false
++}
+--- a/internal/sim/tournament.go
++++ b/internal/sim/tournament.go
+@@ -25,7 +25,9 @@
+ 	Densities                               Densities
+ 	MeasureTurns                            bool
+ 	RecordTeam                              string
+-	FinalsMirrors                           int // Opponent slots using independent copies of the first planner.
++	FinalsProtectEntrances                  bool // Keep the original entrance geometry in the two-wide experiment.
++	FinalsTwoWide                           bool // Experimental geometry; stock profiles remain unchanged.
++	FinalsMirrors                           int  // Opponent slots using independent copies of the first planner.
+ }
+ 
+ func Defaults() Options {
+@@ -64,6 +66,12 @@
+ 	}
+ 	if botCount < 1 || botCount > 2 || o.Teams < botCount || o.Turns < 1 || o.Rounds < 1 || o.Workers < 1 {
+ 		return fmt.Errorf("require 1–2 configs, at least as many teams, and positive turns, rounds and workers")
++	}
++	if o.FinalsProtectEntrances && !o.FinalsTwoWide {
++		return fmt.Errorf("protected entrances require two-wide geometry")
++	}
++	if o.FinalsTwoWide && o.Profile != "live-finals" {
++		return fmt.Errorf("two-wide geometry requires live-finals")
+ 	}
+ 	if o.FinalsMirrors < 0 || o.FinalsMirrors > o.Teams-botCount || o.FinalsMirrors > 0 && o.Profile != "live-finals" {
+ 		return fmt.Errorf("mirrors require live-finals and must fit the %d opponent slots", o.Teams-botCount)
+--- /dev/null
++++ b/internal/sim/c06_geometry_test.go
+@@ -0,0 +1,107 @@
++package sim
++
++import (
++	"math"
++	"slices"
++	"testing"
++)
++
++func TestC06TwoWideRoomConnectorDepth(t *testing.T) {
++	for _, narrow := range []bool{false, true} {
++		for seed := int64(42); seed <= 49; seed++ {
++			a := newArena(823)
++			a.hard, a.live, a.finals, a.finalsTwoWide = true, true, true, narrow
++			rng := stream(seed, 1)
++			a.hardMaze(rng)
++			before := append([]bool(nil), a.floor...)
++			if e := a.makeHardRooms(70, rng.Float64()*2*math.Pi, rng.IntN(hardRoomShapes), nil); e != nil {
++				t.Fatal(seed, narrow, e)
++			}
++			a.distances()
++			if len(a.rooms) != 140 {
++				t.Fatal(seed, narrow, len(a.rooms))
++			}
++			for _, r := range a.rooms {
++				if a.dist[a.index(r.door)] < 0 {
++					t.Fatal("unconnected room", seed, narrow, r.door)
++				}
++			}
++			added, deep, minRadius, innerFloor := 0, 0, 1000.0, 0
++			for i, isFloor := range a.floor {
++				if !isFloor {
++					continue
++				}
++				q := a.pos(i)
++				d := q.Sub(a.center)
++				r := math.Hypot(float64(d[0]), float64(d[1]))
++				if r < 0.75*float64(a.radius) {
++					innerFloor++
++				}
++				if before[i] {
++					continue
++				}
++				added++
++				if minRadius > r {
++					minRadius = r
++				}
++				if r < float64(a.radius-25) {
++					deep++
++				}
++			}
++			t.Logf("seed=%d narrow=%t rooms=%d added=%d deep=%d minR=%.2f innerfloor=%d", seed, narrow, len(a.rooms), added, deep, minRadius, innerFloor)
++		}
++	}
++}
++
++func TestC06KeepsStockEntrances(t *testing.T) {
++	for seed := int64(42); seed <= 49; seed++ {
++		base, err := generateProfile(823, 70, seed, Densities{}, nil, "live-finals")
++		if err != nil {
++			t.Fatal(err)
++		}
++		got, err := generateProfileGeometry(823, 70, seed, Densities{}, nil, "live-finals", true, true)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if len(base.rooms) != 140 || len(got.rooms) != len(base.rooms) || len(got.roomLanes) == 0 || !slices.Equal(base.group, got.group) {
++			t.Fatal(seed, "room inventory")
++		}
++		for i, r := range got.rooms {
++			b := base.rooms[i]
++			if r.door != b.door || !slices.Equal(r.spawnCells(), b.spawnCells()) || !slices.Equal(r.placementCells(), b.placementCells()) {
++				t.Fatal(seed, "room changed", i)
++			}
++		}
++		for _, p := range got.roomLanes {
++			if !base.open(p) || !got.open(p) || got.dist[got.index(p)] < 0 {
++				t.Fatal(seed, "lane not preserved", p)
++			}
++		}
++		lost := 0
++		for i, v := range got.floor {
++			if sq(got.pos(i).Sub(got.center)) >= (got.radius-25)*(got.radius-25) && v != base.floor[i] {
++				t.Fatal(seed, "rim differs", got.pos(i))
++			}
++			if v && (!base.floor[i] || got.dist[i] < 0) {
++				t.Fatal(seed, "unexpected or disconnected floor", got.pos(i))
++			}
++			if !v && base.floor[i] {
++				lost++
++			}
++		}
++		if lost == 0 {
++			t.Fatal(seed, "no narrowing")
++		}
++		t.Log(seed, "corridor lanes", len(got.roomLanes), "trimmed nonentrance tiles", lost)
++	}
++	o := ProfileDefaults("live-finals")
++	o.FinalsProtectEntrances = true
++	if o.validate(1) == nil {
++		t.Fatal("protected rings without two-wide")
++	}
++	o = ProfileDefaults("live-hard")
++	o.FinalsTwoWide = true
++	if o.validate(1) == nil {
++		t.Fatal("changed live-hard geometry")
++	}
++}
