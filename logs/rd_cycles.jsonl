@@ -52,3 +52,8 @@
 {"cycle":"C52","status":"diagnostic-only","attempts":0,"overlaps":21,"open_controls":10,"wall_associated":11,"conditional_collisions":15,"rollback_steps":28,"reason":"Conditional wall trim explains cascading outcomes; no prospective prediction."}
 {"cycle":"C53","status":"parked","attempts":0,"warm_exact_orders":1202,"changed_prior_safe_steps":1,"reason":"Two conditional extra steps each still colliding, new unwalked ground; no equivalence."}
 {"cycle":"C54","status":"parked","attempts":0,"visible_route_variants":28,"non_weaker_better_variants":0,"reason":"No independent path-only improvement under frozen guard."}
+{"cycle":"C55","status":"parked","attempts":0,"explicit_exits":138,"inferred_exits":7,"early_deaths":18,"enemy_before_step":11,"reason":"Earlier visible-risk alternative is conditional, no proven safe survival."}
+{"cycle":"C56","status":"analysis-complete","attempts":0,"round":18550,"max_archived_turn":898,"typed_deaths":15,"observed_evacuations":0,"reason":"Closed but last turn absent; visible stationary heal conflict isolated."}
+{"cycle":"C57","status":"diagnostic-only","attempts":0,"warm_exact_orders":359,"south_branch_turns_executed":2,"health_delta":25,"cheese_delta":1,"reason":"Local branch improves supply by T358, future outcome and pickup not verified."}
+{"cycle":"C58","status":"parked","attempts":0,"heldout_heals":203,"visible_arrivals_hit":7,"initial_only_no_hit":2,"reason":"Initial overlap alone would reject successful heals, no held-out matching HP25 safe sidestep."}
+{"cycle":"C59","status":"diagnostic-only","attempts":0,"engine_mismatch_stationary_slot0":2,"engine_match_arrival":1,"reason":"Reproduced 75 HP delta under live physics; boundary duplicate vs initial slot exclusion remains unresolved."}
