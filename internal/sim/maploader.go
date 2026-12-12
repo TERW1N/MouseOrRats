@@ -23,11 +23,13 @@ type observed struct {
 // Overlay is immutable after loading and may be shared by tournament workers.
 // Keep an ordered coordinate index so applying observations never depends on map order.
 type Overlay struct {
-	cells      map[point]observed
-	order      []point
-	traps      map[point]string
-	trapOrder  []point
-	ballFrames [][]game.VisibleTrap
+	cells         map[point]observed
+	order         []point
+	traps         map[point]string
+	trapOrder     []point
+	ballFrames    [][]game.VisibleTrap
+	anchorSize    int
+	anchorVisible map[point]bool // nil for legacy, otherwise the exact anchor sighting
 }
 
 func (o *Overlay) known(p point) bool {
@@ -75,70 +77,7 @@ func ReadOverlay(in io.Reader) (*Overlay, error) {
 				return fmt.Errorf("hybrid map contains multiple rounds")
 			}
 			round = s.RoundID
-			for _, p := range s.Walls {
-				o.set(p, observed{})
-			}
-			fresh := make(map[point]bool, len(s.Cells))
-			floor := func(p point) observed {
-				if !fresh[p] {
-					fresh[p] = true
-					o.set(p, observed{open: true})
-				}
-				return o.cells[p]
-			}
-			for _, p := range s.Cells {
-				floor(p)
-			}
-			for _, p := range s.EvacuationCells {
-				floor(p)
-			}
-			for _, m := range s.Mice {
-				floor(m.Position)
-			}
-			for _, kind := range []struct {
-				k  string
-				ps []game.LootStack
-			}{{"coins", s.Coins}, {"cheese", s.Cheese}} {
-				for _, v := range kind.ps {
-					p := point{v[0], v[1]}
-					c := floor(p)
-					if kind.k == "coins" {
-						c.loose.Coins += v[2]
-					} else {
-						c.loose.Cheese += v[2]
-					}
-					o.set(p, c)
-				}
-			}
-			for slot, ps := range [][]point{s.Boots, s.Belts, s.Armors, s.Caps} {
-				for _, p := range ps {
-					c := floor(p)
-					slots := [4]*int{&c.loose.Boots, &c.loose.Belt, &c.loose.Armor, &c.loose.Cap}
-					*slots[slot]++
-					o.set(p, c)
-				}
-			}
-			for _, b := range s.Bags {
-				p := b.Position
-				c := floor(p)
-				c.bags = append(c.bags, b)
-				o.set(p, c)
-			}
-			for _, t := range s.TrapEvents {
-				o.trap(t.Position, t.Type)
-			}
-			var balls []game.VisibleTrap
-			for _, t := range s.Traps {
-				if t.Type == "ball" {
-					floor(t.Position)
-					balls = append(balls, t)
-				} else {
-					o.trap(t.Position, t.Type)
-				}
-			}
-			if len(balls) > 0 {
-				o.ballFrames = append(o.ballFrames, balls)
-			}
+			o.observeArena(s)
 		case "logs":
 			var logs []api.LogMessage
 			if err := json.Unmarshal(e.RawResp, &logs); err != nil {
@@ -177,6 +116,73 @@ func ReadOverlay(in io.Reader) (*Overlay, error) {
 	return o, nil
 }
 
+func (o *Overlay) observeArena(s game.Snapshot) {
+	for _, p := range s.Walls {
+		o.set(p, observed{})
+	}
+	fresh := make(map[point]bool, len(s.Cells))
+	floor := func(p point) observed {
+		if !fresh[p] {
+			fresh[p] = true
+			o.set(p, observed{open: true})
+		}
+		return o.cells[p]
+	}
+	for _, p := range s.Cells {
+		floor(p)
+	}
+	for _, p := range s.EvacuationCells {
+		floor(p)
+	}
+	for _, m := range s.Mice {
+		floor(m.Position)
+	}
+	for _, kind := range []struct {
+		k  string
+		ps []game.LootStack
+	}{{"coins", s.Coins}, {"cheese", s.Cheese}} {
+		for _, v := range kind.ps {
+			p := point{v[0], v[1]}
+			c := floor(p)
+			if kind.k == "coins" {
+				c.loose.Coins += v[2]
+			} else {
+				c.loose.Cheese += v[2]
+			}
+			o.set(p, c)
+		}
+	}
+	for slot, ps := range [][]point{s.Boots, s.Belts, s.Armors, s.Caps} {
+		for _, p := range ps {
+			c := floor(p)
+			slots := [4]*int{&c.loose.Boots, &c.loose.Belt, &c.loose.Armor, &c.loose.Cap}
+			*slots[slot]++
+			o.set(p, c)
+		}
+	}
+	for _, b := range s.Bags {
+		p := b.Position
+		c := floor(p)
+		c.bags = append(c.bags, b)
+		o.set(p, c)
+	}
+	for _, t := range s.TrapEvents {
+		o.trap(t.Position, t.Type)
+	}
+	var balls []game.VisibleTrap
+	for _, t := range s.Traps {
+		if t.Type == "ball" {
+			floor(t.Position)
+			balls = append(balls, t)
+		} else {
+			o.trap(t.Position, t.Type)
+		}
+	}
+	if len(balls) > 0 {
+		o.ballFrames = append(o.ballFrames, balls)
+	}
+}
+
 func comparePoint(a, b point) int {
 	if a[1] != b[1] {
 		return a[1] - b[1]
@@ -186,6 +192,9 @@ func comparePoint(a, b point) int {
 func (o *Overlay) applyGeometry(a *arena) error {
 	if o == nil {
 		return nil
+	}
+	if o.anchorSize != 0 && o.anchorSize != a.size {
+		return fmt.Errorf("simulator diameter %d does not match anchor board size %d", a.size, o.anchorSize)
 	}
 	for _, p := range o.order {
 		c := o.cells[p]
@@ -215,6 +224,9 @@ func (o *Overlay) applyItems(a *arena, r *rand.Rand) {
 		return
 	}
 	for _, p := range o.order {
+		if o.anchorVisible != nil && !o.anchorVisible[p] {
+			continue
+		}
 		c := o.cells[p]
 		delete(a.loose, p)
 		delete(a.bags, p)
@@ -223,7 +235,17 @@ func (o *Overlay) applyItems(a *arena, r *rand.Rand) {
 		}
 		for _, b := range c.bags {
 			bagItem := bag{owner: -1, Inventory: game.Inventory{Pocket: game.Pocket{Coins: b.Coins, Cheese: b.Cheese}, Equipment: game.Equipment{Boots: b.Boots, Belt: b.Belt, Armor: b.Armor}}}
-			if bagItem.Inventory == (game.Inventory{}) {
+			if o.anchorVisible != nil {
+				bagItem.Cap = b.Cap
+				if bagItem.Inventory != (game.Inventory{}) {
+					// The recording's own perspective maps to our-0.
+					// Disclose proven contents only to that synthetic team.
+					bagItem.owner = 0
+				}
+			}
+			// Preserve the fact a bag was visible, but not masked contents.
+			// Legacy overlays historically randomized such contents.
+			if bagItem.Inventory == (game.Inventory{}) && o.anchorVisible == nil {
 				bagItem = gearBag(r)
 			}
 			a.bags[p] = append(a.bags[p], bagItem)
@@ -256,6 +278,23 @@ func ballLane(a *arena, p point, dir game.Dir) lane {
 	return lane{p, vertical}
 }
 func (o *Overlay) applyBalls(a *arena) {
+	if o.anchorVisible != nil {
+		a.balls = slices.DeleteFunc(a.balls, func(b ball) bool {
+			return o.anchorVisible[b.pos]
+		})
+		for _, frame := range o.ballFrames {
+			for _, b := range frame {
+				if a.open(b.Position) && b.Facing.Delta() != (point{}) {
+					again := 0
+					if !b.Active {
+						again = 2 // observed inactive; exact counter is unavailable
+					}
+					a.balls = append(a.balls, ball{b.Position, b.Facing, again})
+				}
+			}
+		}
+		return
+	}
 	latest := make(map[lane][]game.VisibleTrap)
 	var order []lane
 	for _, frame := range o.ballFrames {
@@ -362,7 +401,7 @@ func (o *Overlay) connectRooms(a *arena) error {
 			locked = make([]bool, len(a.floor))
 			parent = make([]int32, len(a.floor))
 			for _, room := range a.rooms {
-				for _, p := range room.cells {
+				for _, p := range room.spawnCells() {
 					for _, d := range game.Directions {
 						q := p.Add(d.Delta())
 						if !a.open(q) {

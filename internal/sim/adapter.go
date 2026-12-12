@@ -159,7 +159,13 @@ func (b *bot) decide(ctx context.Context, e *Engine, ti int, s game.Snapshot) (g
 	return d, notes, want
 }
 
-func wireArena(s game.Snapshot) any {
+type arenaWire struct {
+	game.Snapshot
+	Coins  []point `json:"coins"`
+	Cheese []point `json:"cheese"`
+}
+
+func wireArena(s game.Snapshot) arenaWire {
 	pairs := func(stacks []game.LootStack) []point {
 		if stacks == nil {
 			return nil
@@ -170,12 +176,32 @@ func wireArena(s game.Snapshot) any {
 		}
 		return p
 	}
-	return struct {
-		game.Snapshot
-		Coins  []point `json:"coins"`
-		Cheese []point `json:"cheese"`
-	}{s, pairs(s.Coins), pairs(s.Cheese)}
+	return arenaWire{s, pairs(s.Coins), pairs(s.Cheese)}
 }
+func wireHardArena(s game.Snapshot) any {
+	type trap struct {
+		Position point    `json:"position"`
+		Facing   game.Dir `json:"facing"`
+		Type     string   `json:"type"`
+		Active   *bool    `json:"active,omitempty"`
+	}
+	var traps []trap
+	for _, t := range s.Traps {
+		w := trap{Position: t.Position, Facing: t.Facing, Type: t.Type}
+		if !t.Active || t.Type != "ball" {
+			active := t.Active
+			w.Active = &active
+		}
+		traps = append(traps, w)
+	}
+	// Embed the original wire shape (legacy snapshots use pair loot stacks)
+	// while overriding only trap encoding in the hard export.
+	return struct {
+		arenaWire
+		Traps []trap `json:"traps"`
+	}{wireArena(s), traps}
+}
+
 func writeExchange(enc *json.Encoder, s game.Snapshot, kind string, req, resp any, debug *record.Debug) error {
 	rawReq, err := json.Marshal(req)
 	if err != nil {
@@ -188,8 +214,12 @@ func writeExchange(enc *json.Encoder, s game.Snapshot, kind string, req, resp an
 	return enc.Encode(record.Entry{TS: virtualTime(s.TurnNo), Kind: kind, RoundID: s.RoundID, TurnNo: s.TurnNo, HTTPStatus: 200,
 		RawReq: rawReq, RawResp: rawResp, UnknownKeys: []string{}, Debug: debug})
 }
-func recordTurn(enc *json.Encoder, s game.Snapshot, d game.TickDecision, notes []string, b *bot, t *team, wantLogs bool) error {
-	if err := writeExchange(enc, s, "arena", nil, wireArena(s), nil); err != nil {
+func recordTurn(enc *json.Encoder, s game.Snapshot, d game.TickDecision, notes []string, b *bot, t *team, wantLogs bool, hard ...bool) error {
+	var snapshot any = wireArena(s)
+	if len(hard) != 0 && hard[0] {
+		snapshot = wireHardArena(s)
+	}
+	if err := writeExchange(enc, s, "arena", nil, snapshot, nil); err != nil {
 		return err
 	}
 	if wantLogs && b.preLogs {

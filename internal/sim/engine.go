@@ -1,7 +1,9 @@
 package sim
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"time"
@@ -31,6 +33,11 @@ type Stats struct {
 	Name                                                                                              string
 	Score, Kills, Steps, Evacuated, PickedCoins, DeliveredCoins, Trips, TripTurns, Invalid, WallStops int
 	Losses                                                                                            world.LossEvents
+	FirstExitTurn                                                                                     int     `json:",omitempty"`
+	Explored                                                                                          int     `json:",omitempty"`
+	EnemyLossesLow                                                                                    int     `json:",omitempty"`
+	EnemyLossesHigh                                                                                   int     `json:",omitempty"`
+	MinDist                                                                                           float64 `json:",omitempty"`
 }
 
 func (s Stats) lost() int { l := s.Losses; return l.Hatch + l.Ball + l.Enemy + l.Spawn + l.Recall }
@@ -42,6 +49,8 @@ type team struct {
 	moves                    []game.MoveResult
 	events                   []game.TrapEvent
 	logs                     []api.LogMessage
+	explored                 []bool
+	minDistSquared           int
 }
 type unit struct {
 	game.Mouse
@@ -57,6 +66,7 @@ type intent struct {
 	target                             int
 	action, reason                     string
 	steps                              int
+	spawnBlock                         point
 	path, trace                        []point
 }
 type Engine struct {
@@ -85,7 +95,7 @@ func NewEngine(o Options, ourTeams int, overlay *Overlay) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newEngine(a, o.Seed, o.Turns, teamNames(o.Teams, ourTeams), ourTeams, o.Rules), nil
+	return newEngine(a, o.Seed, o.Turns, profileTeamNames(o, ourTeams), ourTeams, o.Rules), nil
 }
 
 func newEngine(a *arena, seed int64, turns int, names []string, our int, rules Rules) *Engine {
@@ -94,6 +104,10 @@ func newEngine(a *arena, seed int64, turns int, names []string, our int, rules R
 		initialSpawns: stream(seed, 5), resources: stream(seed, 7)}
 	for i, name := range names {
 		e.teams[i].Name = name
+		if a.hard {
+			e.teams[i].MinDist = -1
+			e.teams[i].minDistSquared = -1
+		}
 		e.teams[i].respawnRNG = stream(seed, 10000+2*uint64(i))
 		e.teams[i].teleportRNG = stream(seed, 10001+2*uint64(i))
 		e.spawnTeam(i, 1)
@@ -104,7 +118,7 @@ func (e *Engine) spawnTeam(ti, turn int) {
 	var free []int
 	for j, r := range e.board.rooms {
 		empty := true
-		for _, p := range r.cells {
+		for _, p := range r.spawnCells() {
 			if _, used := e.occ[p]; used {
 				empty = false
 				break
@@ -122,23 +136,87 @@ func (e *Engine) spawnTeam(ti, turn int) {
 		rng = e.initialSpawns
 	}
 	r := e.board.rooms[free[rng.IntN(len(free))]]
-	rng.Shuffle(len(r.cells), func(i, j int) { r.cells[i], r.cells[j] = r.cells[j], r.cells[i] })
+	cells := r.placementCells()
+	if e.board.hard {
+		cells = slices.Clone(cells)
+	}
+	rng.Shuffle(len(cells), func(i, j int) { cells[i], cells[j] = cells[j], cells[i] })
 	t := &e.teams[ti]
 	t.start, t.respawn, t.tripLoss = turn, 0, 0
 	for j := range squad {
 		i := ti*squad + j
-		id := fmt.Sprintf("%s-%04d-%d", t.Name, t.Trips+1, j)
+		var id string
+		if e.board.hard {
+			id = e.units[i].ID
+			if id == "" {
+				id = mouseUUID(e.roundID, i)
+			}
+		} else {
+			id = fmt.Sprintf("%s-%04d-%d", t.Name, t.Trips+1, j)
+		}
 		delete(e.ids, e.units[i].ID)
-		e.units[i] = unit{Mouse: game.Mouse{ID: id, Position: r.cells[j], Facing: game.Up, HP: 100, Speed: 5}, team: ti, live: true}
+		e.units[i] = unit{Mouse: game.Mouse{ID: id, Position: cells[j], Facing: game.Up, HP: 100, Speed: 5}, team: ti, live: true}
 		e.ids[id] = i
-		e.occ[r.cells[j]] = i
+		e.occ[cells[j]] = i
+	}
+	if e.board.hard && turn > 1 {
+		e.logTeam(t, "no mice left in the maze — respawned 5 in respawn room %d", e.board.spawn(cells[0]))
+	}
+}
+
+// Derive stable version-4-shaped IDs without consuming any simulation RNG.
+func mouseUUID(roundID string, slot int) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s/mouse/%d", roundID, slot)))
+	h[6] = h[6]&0x0f | 0x40
+	h[8] = h[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", h[:4], h[4:6], h[6:8], h[8:10], h[10:16])
+}
+
+func (e *Engine) recordHardPosition(t *team, p point) {
+	d := sq(p.Sub(e.board.center))
+	if t.minDistSquared < 0 || d < t.minDistSquared {
+		t.minDistSquared, t.MinDist = d, math.Sqrt(float64(d))
+	}
+}
+
+// Measure the same beginning-of-turn poses available in live arena logs,
+// not hidden route intermediates or a casualty's final position. Count only
+// map cells supplied by the strategy's FoV (including walls).
+func (e *Engine) recordHardObservation() {
+	for _, u := range e.units {
+		if u.live {
+			e.recordHardPosition(&e.teams[u.team], u.Position)
+		}
+	}
+	for ti := 0; ti < e.our; ti++ {
+		t := &e.teams[ti]
+		if t.explored == nil {
+			t.explored = make([]bool, len(e.board.floor))
+		}
+		for _, u := range e.units[ti*squad : (ti+1)*squad] {
+			if !u.live {
+				continue
+			}
+			for _, p := range e.vision(u.Mouse) {
+				i := e.board.index(p)
+				if !t.explored[i] {
+					t.explored[i] = true
+					t.Explored++
+				}
+				if t.FirstExitTurn == 0 && p == e.board.center && e.board.open(p) {
+					t.FirstExitTurn = e.turn
+				}
+			}
+		}
 	}
 }
 
 func (e *Engine) log(i int, format string, args ...any) {
 	u := &e.units[i]
-	t := &e.teams[u.team]
-	msg := api.LogMessage{Time: virtualTime(e.turn + 1).Format(time.RFC3339Nano), Message: "mouse " + u.ID + " " + fmt.Sprintf(format, args...)}
+	e.logTeam(&e.teams[u.team], "mouse "+u.ID+" "+format, args...)
+}
+func (e *Engine) logTeam(t *team, format string, args ...any) {
+	msg := api.LogMessage{Time: virtualTime(e.turn + 1).Format(time.RFC3339Nano), Message: fmt.Sprintf(format, args...)}
 	if len(t.logs) == 50 {
 		copy(t.logs, t.logs[1:])
 		t.logs = t.logs[:49]
@@ -148,7 +226,9 @@ func (e *Engine) log(i int, format string, args ...any) {
 func (e *Engine) remove(i int, cause string) {
 	u := &e.units[i]
 	t := &e.teams[u.team]
-	delete(e.occ, u.Position)
+	if owner, occupied := e.occ[u.Position]; !e.board.hard || occupied && owner == i {
+		delete(e.occ, u.Position)
+	}
 	u.live = false
 	inv := game.Inventory{Pocket: u.Pocket, Equipment: u.Equipment}
 	u.Pocket, u.Equipment = game.Pocket{}, game.Equipment{}
@@ -173,11 +253,22 @@ func (e *Engine) remove(i int, cause string) {
 		t.Losses.Ball++
 	case "enemy":
 		t.Losses.Enemy++
+		if e.board.hard {
+			if inv.Coins < 2 {
+				t.EnemyLossesLow++
+			} else {
+				t.EnemyLossesHigh++
+			}
+		}
 	}
 	if inv != (game.Inventory{}) {
 		e.board.bags[u.Position] = append(e.board.bags[u.Position], bag{Inventory: inv, owner: u.team})
 	}
-	e.log(i, "died at %v", u.Position)
+	if e.board.hard && cause == "spawn" {
+		e.log(i, "died from overstaying in the spawn")
+	} else {
+		e.log(i, "died at %v", u.Position)
+	}
 }
 func (e *Engine) damage(i, amount int, cause string) {
 	u := &e.units[i]
@@ -343,6 +434,9 @@ func (e *Engine) Step(commands []game.Command) {
 	if e.turn > e.last {
 		return
 	}
+	if e.board.hard {
+		e.recordHardObservation()
+	}
 	plans := make([]intent, len(e.units))
 	counts := make([]int, len(e.teams))
 	recall := make([]bool, len(e.teams))
@@ -392,7 +486,11 @@ func (e *Engine) Step(commands []game.Command) {
 	for i := range e.units {
 		u := &e.units[i]
 		if u.live && e.board.spawn(u.Position) != 0 && e.turn-e.teams[u.team].start >= 10 {
-			e.log(i, "took spawn damage 10 (HP %d/100)", max(0, u.HP-10))
+			if e.board.hard {
+				e.log(i, "took 10 spawn damage for overstaying (HP %d)", max(0, u.HP-10))
+			} else {
+				e.log(i, "took spawn damage 10 (HP %d/100)", max(0, u.HP-10))
+			}
 			e.damage(i, 10, "spawn")
 		}
 	}
@@ -425,7 +523,11 @@ func (e *Engine) Step(commands []game.Command) {
 	}
 	// 7. Ordinary movement and swept ball trajectories.
 	e.movement(plans, false)
-	e.roll(plans)
+	if e.board.hard {
+		e.rollHard(plans)
+	} else {
+		e.roll(plans)
+	}
 	// 8. Endpoint loot and scoring precede expedition penalties and new squads.
 	e.finish(plans)
 	e.turn++

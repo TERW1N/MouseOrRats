@@ -72,3 +72,31 @@ func TestCLIValidation(t *testing.T) {
 		t.Fatal(string(b), err)
 	}
 }
+
+func TestLiveHardProfileOutputIsOptIn(t *testing.T) {
+	p := config(t)
+	for _, profile := range []string{"default", "live", "live-hard"} {
+		var buf bytes.Buffer
+		args := []string{"-profile", profile, "-diameter", "101", "-turns", "2", "-teams", "2", "-rounds", "1", "-timing=false", "-configs", p}
+		if err := run(context.Background(), args, &buf, &buf); err != nil {
+			t.Fatalf("profile=%s: %v", profile, err)
+		}
+		s := buf.String()
+		if !strings.Contains(s, "Seed 42, diameter 101, 2 turns") || strings.Contains(s, "Seed 43") {
+			t.Fatalf("explicit flags not respected: %s", s)
+		}
+		for _, k := range []string{"FirstExitTurn", "MinDist", "Explored", "EnemyLosses(0-1/2+)", "rim_hunter-0"} {
+			if strings.Contains(s, k) != (profile == "live-hard") {
+				t.Fatalf("profile=%s marker=%s: %s", profile, k, s)
+			}
+		}
+	}
+}
+
+func TestLiveHardRequiresAnchorForRecordedMap(t *testing.T) {
+	var buf bytes.Buffer
+	err := run(context.Background(), []string{"-profile", "live-hard", "-map-jsonl", "never-opened.jsonl"}, &buf, &buf)
+	if err == nil || !strings.Contains(err.Error(), "requires -map-turn") {
+		t.Fatal(err)
+	}
+}

@@ -20,9 +20,29 @@ type Densities struct{ Hatch, Teleport, Ball, Coin, Cheese, Gear float64 }
 func DefaultDensities() Densities { return Densities{0.01, 0.005, 0.0015, 0.002, 0.0035, 0.003} }
 
 type room struct {
-	cells [6]point
-	door  point
+	cells     [6]point
+	hardCells []point
+	hardSlots []point
+	door      point
 }
+
+// spawnCells intentionally keeps legacy six-cell room storage unchanged.
+func (r *room) spawnCells() []point {
+	if r.hardCells != nil {
+		return r.hardCells
+	}
+	return r.cells[:]
+}
+
+// placementCells differs from the full spawn room only when a sampled formation
+// constrains the starting positions.
+func (r *room) placementCells() []point {
+	if r.hardSlots != nil {
+		return r.hardSlots
+	}
+	return r.spawnCells()
+}
+
 type bag struct {
 	game.Inventory
 	owner     int
@@ -35,7 +55,7 @@ type ball struct {
 }
 
 type arena struct {
-	live         bool
+	live, hard   bool
 	size, radius int
 	center       point
 	floor        []bool
@@ -293,11 +313,19 @@ func generate(size, teams int, seed int64, rates Densities, o *Overlay) (*arena,
 
 func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, profile string) (*arena, error) {
 	a := newArena(size)
-	a.live = profile == "live"
+	a.hard = profile == "live-hard"
+	a.live = profile == "live" || a.hard
 	geom := stream(seed, 1)
-	a.maze(geom)
-	if err := a.makeRooms(teams, geom.Float64()*2*math.Pi, o); err != nil {
-		return nil, err
+	var roomErr error
+	if a.hard {
+		a.hardMaze(geom)
+		roomErr = a.makeHardRooms(teams, geom.Float64()*2*math.Pi, geom.IntN(hardRoomShapes), o)
+	} else {
+		a.maze(geom)
+		roomErr = a.makeRooms(teams, geom.Float64()*2*math.Pi, o)
+	}
+	if roomErr != nil {
+		return nil, roomErr
 	}
 	if err := o.applyGeometry(a); err != nil {
 		return nil, err
@@ -313,14 +341,17 @@ func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, p
 			return nil, fmt.Errorf("spawn at %v disconnected from exit", rm.door)
 		}
 	}
-	protected := make([]bool, len(a.floor))
-	for _, rm := range a.rooms {
-		for _, p := range rm.cells {
-			for y := -19; y <= 19; y++ {
-				for x := -19; x <= 19; x++ {
-					q := p.Add(point{x, y})
-					if x*x+y*y <= 19*19 && a.inSquare(q) {
-						protected[a.index(q)] = true
+	var protected []bool
+	if !a.hard {
+		protected = make([]bool, len(a.floor))
+		for _, rm := range a.rooms {
+			for _, p := range rm.cells {
+				for y := -19; y <= 19; y++ {
+					for x := -19; x <= 19; x++ {
+						q := p.Add(point{x, y})
+						if x*x+y*y <= 19*19 && a.inSquare(q) {
+							protected[a.index(q)] = true
+						}
 					}
 				}
 			}
@@ -337,11 +368,13 @@ func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, p
 		mult := 1.0
 		if r2 >= 0.15*0.15 && r2 <= 0.75*0.75 {
 			band = 0
-			mult = 24
+			if !a.hard {
+				mult = 24
+			}
 		}
 		a.supply[band] = append(a.supply[band], p)
 		a.supply[2] = append(a.supply[2], p)
-		if !protected[i] {
+		if a.hard || !protected[i] {
 			v := tr.Float64()
 			switch {
 			case v < rates.Hatch:

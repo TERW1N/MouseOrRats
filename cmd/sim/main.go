@@ -25,12 +25,30 @@ func value(p *float64) string {
 	}
 	return strconv.FormatFloat(*p, 'f', 3, 64)
 }
-func table(out io.Writer, rows []sim.Row) error {
+func table(out io.Writer, rows []sim.Row, hard bool) error {
 	w := tabwriter.NewWriter(out, 0, 1, 2, ' ', 0)
-	fmt.Fprintln(w, "Rank\tTeam\tScore\tTP\tNet/100\tDelivery\tAvgTrip\tKills\tLoss(H/B/E/S/R)\tInvalid\tEvacs\tWallStops\tDeliveredCoins")
+	fmt.Fprint(w, "Rank	Team	Score	TP	Net/100	Delivery	AvgTrip	Kills	Loss(H/B/E/S/R)	Invalid	Evacs	WallStops	DeliveredCoins")
+	if hard {
+		fmt.Fprint(w, "	FirstExitTurn	MinDist	Explored	EnemyLosses(0-1/2+)")
+	}
+	fmt.Fprintln(w)
 	for _, r := range rows {
 		l := r.Losses
-		fmt.Fprintf(w, "%d\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%d/%d/%d/%d/%d\t%d\t%d\t%d\t%d\n", r.Rank, r.Name, r.Score, r.TournamentPoints, value(r.NetPer100), value(r.DeliveryRatio), value(r.AvgTripTurns), r.Kills, l.Hatch, l.Ball, l.Enemy, l.Spawn, l.Recall, r.Invalid, r.Evacuated, r.WallStops, r.DeliveredCoins)
+		fmt.Fprintf(w, "%d\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%d/%d/%d/%d/%d\t%d\t%d\t%d\t%d", r.Rank, r.Name, r.Score, r.TournamentPoints, value(r.NetPer100), value(r.DeliveryRatio), value(r.AvgTripTurns), r.Kills, l.Hatch, l.Ball, l.Enemy, l.Spawn, l.Recall, r.Invalid, r.Evacuated, r.WallStops, r.DeliveredCoins)
+		if hard {
+			exit, dist, explored := "-", "-", "-"
+			if strings.HasPrefix(r.Name, "our-") {
+				explored = strconv.Itoa(r.Explored)
+				if r.FirstExitTurn > 0 {
+					exit = strconv.Itoa(r.FirstExitTurn)
+				}
+			}
+			if r.MinDist >= 0 {
+				dist = strconv.FormatFloat(r.MinDist, 'f', 2, 64)
+			}
+			fmt.Fprintf(w, "\t%s\t%s\t%s\t%d/%d", exit, dist, explored, r.EnemyLossesLow, r.EnemyLossesHigh)
+		}
+		fmt.Fprintln(w)
 	}
 	return w.Flush()
 }
@@ -48,7 +66,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	o := sim.Defaults()
 	fs := flag.NewFlagSet("sim", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&o.Profile, "profile", o.Profile, "map and rules profile: default or live")
+	fs.StringVar(&o.Profile, "profile", o.Profile, "map and rules profile: default, live or live-hard")
 	fs.StringVar(&o.Strategy, "strategy", o.Strategy, "our-0 stack: v11 or v12")
 	fs.BoolVar(&o.MeasureTurns, "timing", true, "measure elapsed time of each complete simulator turn")
 	fs.IntVar(&o.Diameter, "diameter", o.Diameter, "odd board diameter")
@@ -58,6 +76,8 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	fs.IntVar(&o.Workers, "workers", o.Workers, "concurrent rounds")
 	fs.Int64Var(&o.Seed, "seed", o.Seed, "first round seed")
 	mapPath := fs.String("map-jsonl", "", "overlay arena observations from a recording")
+	mapTurn := fs.Int("map-turn", -1, "start from observations through the first arena frame at this exact recorded turn")
+	mapRound := fs.String("map-round", "", "exact round ID for -map-turn (default: first recorded round)")
 	configPaths := fs.String("configs", "configs/bot.json", "one or two comma-separated bot configurations")
 	fs.StringVar(&o.RecordTeam, "record-team", "", "participant to export, e.g. our-0")
 	recordPath := fs.String("record-out", "/tmp/sim.jsonl", "JSONL export path")
@@ -85,6 +105,25 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if !explicit["diameter"] {
 		o.Diameter = preset.Diameter
 	}
+	if !explicit["turns"] {
+		o.Turns = preset.Turns
+	}
+	if !explicit["teams"] {
+		o.Teams = preset.Teams
+	}
+	if !explicit["rounds"] {
+		o.Rounds = preset.Rounds
+	}
+	if explicit["map-turn"] && (*mapTurn < 0 || *mapPath == "") {
+		return fmt.Errorf("-map-turn requires a nonnegative turn and -map-jsonl")
+	}
+	if *mapRound != "" && !explicit["map-turn"] {
+		return fmt.Errorf("-map-round requires -map-turn")
+	}
+	hard := o.Profile == "live-hard"
+	if hard && *mapPath != "" && !explicit["map-turn"] {
+		return fmt.Errorf("live-hard requires -map-turn when using -map-jsonl to avoid future observations")
+	}
 	if !explicit["ball-disarm-turns"] {
 		o.Rules.BallDisarmTurns = preset.Rules.BallDisarmTurns
 	}
@@ -99,6 +138,12 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	}
 	if !explicit["teleport-density"] {
 		d.Teleport = preset.Densities.Teleport
+	}
+	if !explicit["ball-density"] {
+		d.Ball = preset.Densities.Ball
+	}
+	if !explicit["gear-density"] {
+		d.Gear = preset.Densities.Gear
 	}
 	paths := strings.Split(*configPaths, ",")
 	if len(paths) > 2 {
@@ -118,7 +163,11 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		overlay, err = sim.ReadOverlay(f)
+		if explicit["map-turn"] {
+			overlay, err = sim.ReadAnchorOverlay(f, *mapRound, *mapTurn)
+		} else {
+			overlay, err = sim.ReadOverlay(f)
+		}
 		if err = errors.Join(err, f.Close()); err != nil {
 			return err
 		}
@@ -144,10 +193,16 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if explicit["map-turn"] {
+		fmt.Fprintf(out, "Causal map overlay through first arena at turn %d (seeded world; not a state replay)\n", *mapTurn)
+	}
+	if hard {
+		fmt.Fprintln(out, "FirstExitTurn and Explored are measured only for our-*; EnemyLosses buckets use the lost mouse's carried coins (0-1 / 2+).")
+	}
 	var allTimes []time.Duration
 	for _, r := range result.Rounds {
 		fmt.Fprintf(out, "Seed %d, diameter %d, %d turns\n", r.Seed, o.Diameter, o.Turns)
-		if err := table(out, r.Rows); err != nil {
+		if err := table(out, r.Rows, hard); err != nil {
 			return err
 		}
 		if err := timing(out, r.TurnTimes); err != nil {
@@ -157,7 +212,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	}
 	if len(result.Rounds) > 1 {
 		fmt.Fprintln(out, "Tournament")
-		if err := table(out, result.Overall); err != nil {
+		if err := table(out, result.Overall, hard); err != nil {
 			return err
 		}
 		return timing(out, allTimes)
