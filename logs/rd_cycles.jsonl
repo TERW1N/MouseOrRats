@@ -48,3 +48,7 @@
 {"cycle":"C48","status":"parked","attempts":0,"full_masked_orders":30,"useful_gear_pickups":8,"frozen_predicate_heldout":0,"reason":"Useful gear at full cargo falsifies blanket penalty; exact single episode does not generalize."}
 {"cycle":"C49","status":"diagnostic-only","attempts":0,"round":18548,"exact_selected_controls":17,"reason":"Mask overwrite and unrelated inventory signature changes confirmed; preserve genuinely newly useful residue."}
 {"cycle":"C50","status":"diagnostic-only","attempts":0,"round":18548,"shadow_authorized_prefix_extra_steps":3,"reason":"One changed command, no counterfactual execution or proof of bag identity; no deployment."}
+{"cycle":"C51","status":"analysis-complete","attempts":0,"round":18549,"typed_deaths":34,"evacuations":0,"clean_pairs":864,"strict_clean_pairs":862,"reason":"Distinct early spawn denial and unknown-final-wall rollback; preserve harmless shared transit."}
+{"cycle":"C52","status":"diagnostic-only","attempts":0,"overlaps":21,"open_controls":10,"wall_associated":11,"conditional_collisions":15,"rollback_steps":28,"reason":"Conditional wall trim explains cascading outcomes; no prospective prediction."}
+{"cycle":"C53","status":"parked","attempts":0,"warm_exact_orders":1202,"changed_prior_safe_steps":1,"reason":"Two conditional extra steps each still colliding, new unwalked ground; no equivalence."}
+{"cycle":"C54","status":"parked","attempts":0,"visible_route_variants":28,"non_weaker_better_variants":0,"reason":"No independent path-only improvement under frozen guard."}
