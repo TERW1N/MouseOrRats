@@ -29,3 +29,7 @@
 {"cycle":"C29","status":"scratch-verified","attempts":2,"branch_base":"f9f73ba","false_completeness_controls":2,"accepted_archive_pairs":26842,"reason":"Targeted race tests passed; no source branch update."}
 {"cycle":"C30","status":"verified-live-archive","attempts":0,"round":18545,"evacuations":1,"coins_delivered":7,"event_turn":324,"event_file_line":1046,"reason":"One confirmed completed successful round; next stage requires two."}
 {"cycle":"C31","status":"diagnostic-only","attempts":2,"round":18545,"live_wire_alive":true,"stock_wire_alive":false,"both_dedupe_to_delivered":7,"reason":"Focal wire difference delays tracker credit till explicit log, does not change delivery scoring."}
+{"cycle":"C32","status":"parked","attempts":0,"central_exit_bounce_witnesses":1,"reason":"Only retrospective geometry; exact ball identity and rule unknown."}
+{"cycle":"C33","status":"analysis-complete","attempts":0,"strict_anomalies":15,"strict_sites":12,"reason":"Open-floor ball-only reflection observed locally; universal annulus falsified."}
+{"cycle":"C34","status":"analysis-complete","attempts":0,"prospective_approaches":24,"conditional_matches":9,"unobservable":15,"reason":"Direction-specific shadow evidence only; no profile or planner change."}
+{"cycle":"C35","status":"analysis-complete","attempts":0,"unique_teleports":192,"earlier_repeat_crossings":93,"rearmed_reuses":0,"reason":"No empirical repeated destination; do not route by remembered warp."}
