@@ -9,167 +9,201 @@ from urllib.parse import parse_qs, urlparse
 ROOT = Path(__file__).resolve().parent.parent
 LOGS_DIR = ROOT / "logs"
 VIEWER_HTML = ROOT / "tools" / "viewer.html"
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
 
 LIVE_INJECT = r"""
 // === LIVE STREAM OVERLAY (injected by tools/live_viewer.py) ===
 (() => {
   const bar = document.createElement("div");
   bar.id = "liveBar";
-  bar.style.cssText = "position:fixed;bottom:14px;left:14px;z-index:9999;display:flex;align-items:center;gap:10px;padding:7px 12px;border-radius:10px;background:rgba(16,22,26,.92);border:1px solid rgba(151,237,208,.35);color:#dce8e5;font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;box-shadow:0 6px 20px rgba(0,0,0,.45);backdrop-filter:blur(6px);flex-wrap:wrap;max-width:calc(100vw - 340px)";
   bar.innerHTML = `
-    <button id="lvToggle" style="cursor:pointer;border:none;border-radius:6px;padding:4px 9px;font:inherit;font-weight:700;background:#1f6f54;color:#d8fff1">● LIVE</button>
-    <select id="lvFile" style="background:#0f171b;color:#dce8e5;border:1px solid #35474e;border-radius:6px;padding:3px 6px;font:inherit;max-width:240px"></select>
-    <label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input id="lvFollow" type="checkbox" checked> Follow</label>
-    <label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input id="lvAutoCenter" type="checkbox"> Lock Cam</label>
-    <label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input id="lvAutoRound" type="checkbox" checked> Auto-Round</label>
-    <span id="lvStat" style="color:#97edd0">connecting…</span>
+    <button id="lvToggle" aria-pressed="true" title="Приостановить загрузку данных">● LIVE</button>
+    <select id="lvFile" aria-label="Запись раунда"></select>
+    <label class="check" title="Переходить к последнему ходу после обновления"><input id="lvFollow" type="checkbox" checked>За ходом</label>
+    <label class="check" title="Открывать новые раунды автоматически"><input id="lvAutoRound" type="checkbox" checked>Автораунд</label>
+    <span id="lvStat" role="status">Подключение…</span>
   `;
-  document.body.appendChild(bar);
+  el("liveSlot").append(bar);
+  const lvToggle = el("lvToggle"), lvFile = el("lvFile"), lvStat = el("lvStat");
+  const lvFollow = el("lvFollow"), lvAutoRound = el("lvAutoRound");
+  let liveOn = true, currentFile = "", byteOffset = 0, byTurn = new Map(), polling = false;
 
-  let liveOn = true;
-  let currentFile = "";
-  let byteOffset = 0;
-  let byTurn = new Map();
-  let firstCentered = false;
-  let polling = false;
-
-  const lvToggle = document.getElementById("lvToggle");
-  const lvFile = document.getElementById("lvFile");
-  const lvFollow = document.getElementById("lvFollow");
-  const lvAutoCenter = document.getElementById("lvAutoCenter");
-  const lvAutoRound = document.getElementById("lvAutoRound");
-  const lvStat = document.getElementById("lvStat");
-
-  lvToggle.onclick = () => {
-    liveOn = !liveOn;
-    lvToggle.textContent = liveOn ? "● LIVE" : "○ PAUSED";
-    lvToggle.style.background = liveOn ? "#1f6f54" : "#444c52";
-    if (liveOn) pollOnce();
+  function statusText(text, error = false) {
+    lvStat.textContent = text;
+    lvStat.title = text;
+    lvStat.classList.toggle("issue",error);
+  }
+  function setLive(on) {
+    liveOn = on;
+    lvToggle.textContent = on ? "● LIVE" : "○ Пауза";
+    lvToggle.setAttribute("aria-pressed",String(on));
+    lvToggle.title = on ? "Приостановить загрузку данных" : "Вернуться к трансляции";
+  }
+  function deployBadge(deploy) {
+    const badge = el("deploy");
+    badge.hidden = !deploy?.version && !deploy?.git_sha;
+    badge.textContent = deploy?.version || deploy?.git_sha?.slice(0,8) || "";
+    badge.title = ["Сейчас запущено",deploy?.version,deploy?.git_sha].filter(Boolean).join(" · ");
+  }
+  onLocalFile = () => {
+    setLive(false);
+    lvFile.selectedIndex = -1;
+    lvFollow.checked = false;
+    currentFile = "";
+    byTurn = new Map();
+    liveSummary = null;
+    deployBadge(null);
+    statusText("Локальный файл");
   };
-
+  onInspect = () => { lvFollow.checked = false; };
+  lvToggle.onclick = () => {
+    setLive(!liveOn);
+    if (!liveOn) {
+      loading++; // Ignore an in-flight chunk even if it finishes after pause.
+      statusText("Пауза");
+      return;
+    }
+    if (!currentFile) {
+      lvAutoRound.checked = lvFollow.checked = true;
+      statusText("Подключение…");
+    }
+    pollOnce();
+  };
+  lvFollow.onchange = () => {
+    if (lvFollow.checked && currentFile && frames.length) {
+      pause();
+      show(frames.length-1);
+    }
+  };
+  lvAutoRound.onchange = () => { if (liveOn && lvAutoRound.checked) pollOnce(); };
   lvFile.onchange = () => {
     lvAutoRound.checked = false;
-    switchFile(lvFile.value);
+    switchFile(lvFile.value).catch(err => statusText(err.message,true));
   };
 
-  // If user manually drags slider backward, pause Follow so they can inspect history
-  el("slider").addEventListener("input", () => {
-    if (Number(el("slider").value) < frames.length - 1) lvFollow.checked = false;
-  });
-  el("prev").addEventListener("click", () => { lvFollow.checked = false; });
-
   function resetStream(fname) {
+    loading++;
     currentFile = fname;
     byteOffset = 0;
     byTurn = new Map();
-    frames = [];
-    index = -1;
-    memory = null;
-    priorRound = null;
-    firstCentered = false;
-    el("empty").hidden = true;
-    el("filename").classList.remove("issue");
-    el("filename").textContent = "LIVE · " + fname;
+    liveSummary = null;
+    resetView([],"");
+    el("emptyTitle").textContent = "Ожидание арены";
+    el("emptyHint").textContent = fname;
+    statusText("Загрузка…");
   }
-
   async function switchFile(fname) {
     if (!fname) return;
-    pause();
     resetStream(fname);
+    lvFile.value = fname;
     await pullChunk();
   }
 
   function ingestLines(text) {
-    let added = 0, updatedLast = false;
+    let added = 0, updatedLast = false, rebuildAt = Infinity;
     for (const line of text.split(/\r?\n/)) {
       if (!line.trim()) continue;
       let r;
       try { r = JSON.parse(line); } catch { continue; }
       const n = frames.length;
-      const f = ingestExchange(r, byTurn, frames);
+      const f = ingestExchange(r,byTurn,frames);
       if (!f) continue;
       if (frames.length > n) added++;
-      if (memory && priorRound === f.id && f.turn <= frames[index]?.turn) {
-        if (r.kind === "logs") applyLogTraps(f, memory);
-        if (r.kind === "arena" && f.arena) rememberEvacuationCells(f, memory);
+      if (f.frameNo < 0 || f.frameNo > index || !memory) continue;
+      // An arena can be displayed before this tick's log, move or debug response.
+      // Incorporate those in place. Only older corrections require a replay.
+      if (f.frameNo < index || r.kind === "arena") rebuildAt = Math.min(rebuildAt,f.frameNo);
+      if (priorRound !== f.id) continue;
+      if (r.kind === "logs") applyLogTraps(f,memory);
+      if (r.kind === "arena" && f.arena) rememberEvacuationCells(f,memory);
+      if (frames[index] === f) {
+        updatedLast = true;
+        if (r.kind === "tick_summary") rememberDebug(f,memory);
+        if (r.httpStatus === 429) memory.n429++;
+        if (r.httpStatus && Number.isFinite(r.latencyMs)) memory.rtts.push(r.latencyMs);
+        for (const k of f.keys) memory.keys.add(k);
       }
-      if (frames[index] === f) updatedLast = true;
     }
-    return {added, updatedLast};
+    return {added,updatedLast,rebuildAt};
   }
 
   async function pullChunk() {
     if (!currentFile) return;
-    const res = await fetch(`/api/chunk?file=${encodeURIComponent(currentFile)}&offset=${byteOffset}`);
-    if (!res.ok) return;
+    // A manual file selection may overlap a timer tick at the same offset.
+    const seq = loading, file = currentFile, offset = byteOffset;
+    const res = await fetch("/api/chunk?file="+encodeURIComponent(file)+"&offset="+offset);
+    if (seq !== loading || offset !== byteOffset) return;
+    if (!res.ok) throw Error("Чанк · HTTP "+res.status);
     const data = await res.json();
+    if (seq !== loading || offset !== byteOffset) return;
     if (data.reset) {
-      resetStream(currentFile);
+      resetStream(file);
       return pullChunk();
     }
-    byteOffset = data.offset;
     if (data.text) {
-      const {added, updatedLast} = ingestLines(data.text);
-      if (frames.length > 0) {
-        if (!firstCentered) {
-          show(frames.length - 1);
-          center();
-          firstCentered = true;
-        } else if (lvFollow.checked) {
-          if (added > 0) {
-            show(frames.length - 1);
-            if (lvAutoCenter.checked) center();
-          } else if (updatedLast && index === frames.length - 1) {
-            sidebar(frames[index]);
-            draw();
-          }
-        } else {
-          if (updatedLast && index >= 0) { sidebar(frames[index]); draw(); }
-          controls();
-        }
+      const {added,updatedLast,rebuildAt} = ingestLines(data.text);
+      byteOffset = data.offset;
+      if (frames.length) {
+        el("empty").hidden = true;
+        if (updatedLast || rebuildAt <= index) clearCheckpoints(Math.min(index,rebuildAt));
+        const next = index < 0 || (lvFollow.checked && added) ? frames.length-1 : index;
+        if (rebuildAt <= index || next !== index) show(next,rebuildAt <= index);
+        else if (updatedLast) {
+          sidebar(frames[index]);
+          invalidate();
+        } else if (added) summary(frames[index]);
+        controls();
       }
     }
+    const last = frames[frames.length-1];
+    statusText(last ? "T"+last.turn+" · "+frames.length+" кадр." : "Жду арену");
   }
 
+  function updateFiles(names) {
+    const changed = names.length !== lvFile.options.length ||
+      names.some((n,i) => n !== lvFile.options[i].value);
+    if (!changed) return;
+    const options = names.map(name => {
+      const match = /^(.*?)_\d{8}T(\d{2})(\d{2})(\d{2})/.exec(name);
+      const label = match ? match[1]+" · "+match[2]+":"+match[3]+":"+match[4]+"Z" : name;
+      const option = new Option(label,name);
+      option.title = name;
+      return option;
+    });
+    lvFile.replaceChildren(...options);
+    if (currentFile) lvFile.value = currentFile;
+  }
   async function pollOnce() {
-    if (polling) return;
+    if (polling || !liveOn) return;
     polling = true;
+    let seq = loading;
     try {
-      const res = await fetch("/api/status");
-      if (!res.ok) return;
+      const res = await fetch("/api/live/status");
+      if (seq !== loading) return;
+      if (!res.ok) throw Error("Статус · HTTP "+res.status);
       const st = await res.json();
-      const prevSel = lvFile.value;
-      const names = st.files || [];
-      if (names.join("|") !== Array.from(lvFile.options).map(o => o.value).join("|")) {
-        lvFile.innerHTML = names.map(n => `<option value="${n}">${n}</option>`).join("");
-        if (currentFile && names.includes(currentFile)) lvFile.value = currentFile;
-      }
-      const newest = names[0] || "";
-      if (!currentFile && newest) {
+      if (seq !== loading) return;
+      deployBadge(st.deploy);
+      const names = st.files || [], newest = names[0];
+      updateFiles(names);
+      if (newest && (!currentFile || (lvAutoRound.checked && newest !== currentFile))) {
+        resetStream(newest);
         lvFile.value = newest;
-        await switchFile(newest);
-      } else if (lvAutoRound.checked && newest && newest !== currentFile) {
-        lvFile.value = newest;
-        await switchFile(newest);
-      } else if (currentFile) {
-        await pullChunk();
+        seq = loading;
       }
-      if (st.summary) {
-        const s = st.summary;
-        lvStat.textContent = `turn ${s.turnNo} · dist ${Math.round(s.minDistToCenter || 0)} · cells ${s.knownCells} · traps ${s.knownTraps} · coins ${s.coinsCarried}/${s.coinsDelivered} · trips ${s.trips} · rtt ${Math.round(s.rttP95Ms || 0)}ms`;
-      } else if (frames.length) {
-        const last = frames[frames.length - 1];
-        lvStat.textContent = `turn ${last.turn} · frames ${frames.length}`;
+      if (!currentFile) {
+        statusText("Нет раундов");
+        return;
       }
+      liveSummary = currentFile === newest ? st.summary : null;
+      await pullChunk();
+      if (seq === loading && frames.length && index === frames.length-1) summary(frames[index]);
     } catch (err) {
-      lvStat.textContent = "poll error: " + err.message;
+      if (seq === loading) statusText(err.message,true);
     } finally {
       polling = false;
     }
   }
-
-  setInterval(() => { if (liveOn) pollOnce(); }, 1000);
+  setInterval(pollOnce,1000);
   pollOnce();
 })();
 """
@@ -178,12 +212,37 @@ LIVE_INJECT = r"""
 def list_jsonl_files():
     if not LOGS_DIR.is_dir():
         return []
-    files = sorted(
-        LOGS_DIR.glob("*.jsonl"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
-    return [p.name for p in files]
+    files = []
+    for path in LOGS_DIR.glob("*.jsonl"):
+        # The supervisor writes other JSONL files between rounds.
+        if path.stem in {"deploy_history", "overnight_rounds", "rd_cycles"} or path.name.startswith("lobby_"):
+            continue
+        try:
+            if path.is_file() and not path.is_symlink():
+                files.append((path.stat().st_mtime_ns, path.name))
+        except OSError:
+            continue
+    return [name for _, name in sorted(files, reverse=True)]
+
+
+def read_object(name):
+    try:
+        data = json.loads((LOGS_DIR / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def live_status():
+    meta = read_object("bot_deploy_meta.json") or {}
+    deploy = {k: meta[k] for k in ("version", "git_sha") if isinstance(meta.get(k), str)}
+    return {"files": list_jsonl_files(), "summary": read_object("live_summary.json"), "deploy": deploy or None}
+
+
+def render_html():
+    html = VIEWER_HTML.read_text(encoding="utf-8")
+    before, closing, after = html.rpartition("</script>")
+    return before + LIVE_INJECT + "\n" + closing + after if closing else html
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -202,11 +261,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path in ("/", "/viewer.html"):
-            html = VIEWER_HTML.read_text(encoding="utf-8")
-            idx = html.rfind("</script>")
-            if idx != -1:
-                html = html[:idx] + LIVE_INJECT + "\n" + html[idx:]
-            raw = html.encode("utf-8")
+            raw = render_html().encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -215,23 +270,22 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             return
 
-        if parsed.path == "/api/status":
-            summary = None
-            sp = LOGS_DIR / "live_summary.json"
-            if sp.is_file():
-                try:
-                    summary = json.loads(sp.read_text(encoding="utf-8"))
-                except Exception:
-                    summary = None
-            self.send_json({"files": list_jsonl_files(), "summary": summary})
+        if parsed.path in ("/api/status", "/api/live/status"):
+            self.send_json(live_status())
             return
 
         if parsed.path == "/api/chunk":
             qs = parse_qs(parsed.query)
             fname = os.path.basename((qs.get("file") or [""])[0])
-            offset = int((qs.get("offset") or ["0"])[0] or "0")
+            try:
+                offset = int((qs.get("offset") or ["0"])[0] or "0")
+                if offset < 0:
+                    raise ValueError
+            except ValueError:
+                self.send_json({"error": "invalid offset"}, status=400)
+                return
             fpath = LOGS_DIR / fname
-            if not fname.endswith(".jsonl") or not fpath.is_file():
+            if not fname.endswith(".jsonl") or fpath.is_symlink() or not fpath.is_file():
                 self.send_json({"error": "file not found"}, status=404)
                 return
             size = fpath.stat().st_size
@@ -259,6 +313,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     print(f"Live viewer listening at http://127.0.0.1:{PORT}/", flush=True)
     server.serve_forever()

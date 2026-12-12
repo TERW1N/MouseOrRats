@@ -1,543 +1,479 @@
 <!doctype html>
 <html lang="ru">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>DatsEscape · Просмотр раунда</title>
-    <style>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DatsEscape · MID_TEAM</title>
+<style>
 :root {
-  color-scheme: dark;
-  --bg: #101519;
-  --pane: #172025;
-  --line: #344046;
-  --text: #e2eae8;
-  --muted: #a0b1b1;
-  --mint: #8ae0c3;
-  --gold: #f6c66e;
-  --red: #ff9b83;
-  font: 14px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  color-scheme:dark;
+  --bg:#0c1016; --panel:#11171f; --raised:#19212c; --line:#2a3441;
+  --text:#edf3fa; --muted:#9aaabd; --mint:#61e5c0; --gold:#ffce70;
+  --blue:#8bbaff; --red:#ff838d; --violet:#c1a0ff;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums;
 }
-
-* {
-  box-sizing: border-box;
-}
-
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-}
-
+* {box-sizing:border-box; scrollbar-width:thin; scrollbar-color:#364355 transparent}
+[hidden] {display:none !important}
+body {margin:0; display:flex; flex-direction:column; height:100dvh; min-height:625px; color:var(--text); background:var(--bg)}
 button,select,.open {
-  background: #212b30;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  color: inherit;
-  font: inherit;
-  padding: 7px 12px;
-  cursor: pointer;
+  background:var(--raised); border:1px solid var(--line); border-radius:7px; color:inherit;
+  padding:6px 10px; font:inherit; cursor:pointer; white-space:nowrap;
 }
+button:hover:not(:disabled),select:hover,.open:hover {border-color:var(--mint); color:var(--mint)}
+button:disabled,select:disabled,input:disabled {opacity:.42; cursor:default}
+:focus-visible,.open:focus-within {outline:2px solid var(--mint); outline-offset:2px}
+input {accent-color:var(--mint); margin:0}
+svg {width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round; stroke-linecap:round; flex:none}
+h1,h2,dl,dd,ul {margin:0}
+h1 {font-size:19px; letter-spacing:-.65px}
+h2,summary {font-size:14px; font-weight:650}
+ul {list-style:none; padding:0}
+.muted,dt {color:var(--muted)}
+.good {color:var(--mint)}
+.issue {color:var(--red)}
+.warn {color:var(--gold)}
+.blue {color:var(--blue)}
+.violet {color:var(--violet)}
+.mono,dd,#turnLabel,.coord,.badge,.move,.event-time,.jump {font-family:var(--mono)}
+.row,header,.open,#liveBar,.toolbar,.timeline,.panel-head,.tools,.loss-head,.check {
+  display:flex; align-items:center; gap:8px;
+}
+header {padding:0 17px; min-height:58px; gap:12px; border-bottom:1px solid var(--line); background:var(--panel)}
+.logo {width:32px; height:32px; padding:5px; stroke-width:2.2; border-radius:9px; background:var(--mint); color:#0f2a25}
+.brand {gap:9px}
+.team {color:var(--muted); font:600 11px var(--mono); letter-spacing:.06em; border-left:1px solid var(--line); padding:4px 0 4px 12px}
+#deploy {border:1px solid #385d6a; background:#16333f; color:#9ae1fa; padding:2px 6px; border-radius:5px; font:600 11px var(--mono); max-width:115px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+#filename,#lvStat {color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px}
+#filename {margin-left:auto}
+#filename.issue,#lvStat.issue {color:var(--red)}
+#liveSlot:empty {display:none}
+#liveSlot {flex:1; min-width:0}
+#liveBar {gap:12px; justify-content:flex-end; font-size:12px}
+#lvToggle {font:bold 12px var(--mono); color:var(--gold); padding:7px 10px}
+#lvToggle[aria-pressed=true] {color:var(--mint); border-color:#28574e; background:#13322f}
+#lvFile {max-width:220px; min-width:100px; font:12px var(--mono)}
+#lvStat {max-width:125px}
+.check {gap:5px; cursor:pointer; white-space:nowrap; color:var(--muted)}
+.check:has(:checked) {color:var(--text)}
+.open {position:relative; font-weight:550; font-size:12px}
+.open input {position:absolute; opacity:0; width:1px; height:1px}
 
-button:hover:not(:disabled),.open:hover,select:hover {
-  border-color: var(--mint);
+/* Round totals always stay above the map and both scrollable panels. */
+.totals {
+  display:grid; grid-template-columns:auto auto auto minmax(285px,1.5fr) minmax(156px,.8fr) auto;
+  align-items:center; padding:13px 0; border-bottom:1px solid var(--line); background:#10151d;
 }
-
-button:disabled,select:disabled,input:disabled {
-  opacity: .4;
-  cursor: default;
-}
-
-button:focus-visible,select:focus-visible,input:focus-visible,.open:focus-within,canvas:focus-visible {
-  outline: 2px solid var(--mint);
-  outline-offset: 3px;
-}
-
-header {
-  height: 66px;
-  padding: 0 24px;
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  align-items: center;
-  gap: 13px;
-}
-
-.mark {
-  width: 26px;
-  height: 26px;
-  border: 2px solid var(--mint);
-  position: relative;
-  border-radius: 4px;
-}
-
-.mark:before,.mark:after {
-  content: "";
-  position: absolute;
-  border: 2px solid var(--mint);
-  width: 8px;
-  height: 10px;
-}
-
-.mark:before {
-  left: 3px;
-  top: -2px;
-  border-top: 0;
-}
-
-.mark:after {
-  right: -2px;
-  bottom: 3px;
-  border-right: 0;
-}
-
-h1 {
-  font-size: 20px;
-  letter-spacing: -.05em;
-  margin: 0;
-}
-
-header .sub {
-  border-left: 1px solid var(--line);
-  padding-left: 13px;
-  color: var(--muted);
-}
-
-.filename {
-  margin-left: auto;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 32vw;
-}
-
-.open {
-  background: var(--mint);
-  color: #132b24;
-  border-color: transparent;
-  font-weight: 650;
-  position: relative;
-  white-space: nowrap;
-}
-
-.open input {
-  position: absolute;
-  opacity: 0;
-  width: 1px;
-  height: 1px;
-}
+.metric {padding:0 clamp(12px,1.5vw,30px); min-width:0; display:grid; gap:5px; align-content:center; border-left:1px solid var(--line)}
+.metric:first-child {border:0}
+.caption,.loss-head {color:var(--muted); font-size:12px; white-space:nowrap}
+.metric strong {font-size:21px; font-weight:640; letter-spacing:-.04em; line-height:1.1}
+.metric small {color:var(--muted); font:12px var(--mono); letter-spacing:normal}
+#round {font:12px var(--mono); color:var(--blue); max-width:152px; overflow:hidden; text-overflow:ellipsis}
+#turn {white-space:nowrap}
+#distance {color:var(--text)}
+.loss-head {gap:6px}
+.loss-head b {color:var(--red)}
+.source {margin-left:auto; color:var(--muted); font:10px var(--mono)}
+#losses {display:flex; justify-content:space-between; gap:7px; white-space:nowrap}
+#losses span {font-size:12px; color:var(--muted)}
+#losses b {font:600 14px var(--mono); margin-left:4px; color:var(--text)}
+#losses b.issue {color:var(--red)}
+.ratio {gap:3px}
+#ratio {font-size:17px}
+.meter,.healthbar {background:#303c4b; overflow:hidden; border-radius:8px}
+.meter {height:3px}
+.meter i,.healthbar i {display:block; height:100%; border-radius:inherit; background:var(--mint)}
+.api {grid-template-columns:auto auto; gap:6px 14px; font:11px var(--mono)}
+.api span {display:flex; align-items:center; justify-content:space-between; gap:6px; color:var(--muted); white-space:nowrap}
+.api b {font-weight:600}
 
 main {
-  display: grid;
-  grid-template-columns: minmax(0,1fr) 310px;
-  height: calc(100dvh - 66px);
-  min-height: 480px;
+  display:grid; flex:1; min-height:0; grid-template-columns:clamp(254px,19.5vw,326px) minmax(0,1fr) clamp(380px,28.5vw,460px);
+  grid-template-areas:"intel map squad"; grid-template-rows:minmax(0,1fr);
 }
-
-.maparea {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
+.maparea,.squad-panel,.intel,.feed {display:flex; flex-direction:column; min-width:0; min-height:0}
+.maparea {grid-area:map}
+.toolbar,.timeline {flex-wrap:wrap; padding:10px 12px; background:var(--panel); font-size:12px; gap:6px}
+.toolbar {border-bottom:1px solid var(--line)}
+.toolbar>svg {color:var(--muted); margin-right:3px}
+.layer {display:flex; align-items:center; cursor:pointer; position:relative}
+.layer input {position:absolute; opacity:0}
+.layer span {
+  border:1px solid var(--line); border-radius:6px; padding:5px 8px; color:var(--muted);
+  font-size:12px; white-space:nowrap; line-height:16px;
 }
-
-.toolbar,.timeline {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 18px;
+.layer input:focus-visible+span {outline:2px solid var(--mint)}
+.layer input:checked+span {color:var(--tint); border-color:color-mix(in srgb,var(--tint) 32%,transparent); background:color-mix(in srgb,var(--tint) 9%,transparent)}
+.layer:hover span {border-color:#91a3bc}
+.layer span:before {content:""; width:6px; height:6px; display:inline-block; margin:0 5px 1px 0; border-radius:50%; background:currentColor}
+.toolbar .check {margin-left:auto; font-size:12px}
+.stage {position:relative; flex:1; min-height:125px; background:#0b1017; overflow:hidden; isolation:isolate}
+.stage.drag {outline:3px dashed var(--mint); outline-offset:-7px}
+.surface,#grid {position:absolute; top:0; left:0; pointer-events:none}
+.surface {transform-origin:0 0; image-rendering:pixelated; will-change:transform}
+#grid {
+  inset:0; background-image:linear-gradient(to right,#7299bc23 1px,transparent 1px),
+    linear-gradient(to bottom,#7299bc23 1px,transparent 1px);
+  background-size:34px 34px;
 }
-
-.toolbar {
-  border-bottom: 1px solid var(--line);
-  background: #141c20;
+#map {position:absolute; inset:0; display:block; width:100%; height:100%; touch-action:none; cursor:grab}
+#map:active {cursor:grabbing}
+.empty {position:absolute; inset:0; display:grid; place-content:center; text-align:center; pointer-events:none; padding:12px}
+.empty b {font-size:20px; letter-spacing:-.03em; font-weight:600}
+.empty span {color:var(--muted); margin-top:5px}
+.coord,.tools,#overview {
+  position:absolute; background:#101722ed; border:1px solid #354354;
+  box-shadow:0 3px 12px #06080d66; border-radius:8px;
 }
+.coord {bottom:12px; left:12px; padding:5px 8px; color:#bccade; font-size:11px; pointer-events:none}
+.coord:empty {display:none}
+#overview {right:12px; top:12px; width:clamp(94px,8vw,138px); height:auto; aspect-ratio:1; cursor:crosshair}
+#overview.on-left {left:12px; right:auto}
+.tools {bottom:12px; right:12px; gap:0; overflow:hidden}
+.tools button,.timeline button {display:inline-flex; align-items:center; justify-content:center}
+.tools button {padding:7px 9px; background:transparent; border:0; border-radius:0; min-width:30px; min-height:32px; gap:6px; font-size:12px}
+.tools button:hover {background:#233141}
+.tools #center {border-right:1px solid var(--line)}
+.tools #zoom {color:var(--muted); font:11px var(--mono); min-width:44px; text-align:center}
+.timeline {border-top:1px solid var(--line); gap:6px}
+.timeline button {height:30px; min-width:30px; padding:4px 7px}
+.timeline select {padding:5px}
+.timeline input {flex:1; min-width:70px; margin:0 5px; cursor:pointer}
+#play {color:var(--mint); min-width:39px}
+#turnLabel {min-width:62px; font-size:11px; text-align:right}
 
-.toolbar strong {
-  font-weight: 600;
-  margin-right: auto;
+.squad-panel,.intel {background:var(--panel); overflow:hidden}
+.squad-panel {grid-area:squad; border-left:1px solid var(--line)}
+.panel-head {padding:10px 13px; min-height:49px; flex:none; border-bottom:1px solid var(--line); gap:7px}
+.panel-head h2 {white-space:nowrap}
+.panel-head select,.panel-head button {font-size:11px; padding:5px 6px}
+#sort {margin-left:auto; min-width:0}
+.count {color:var(--mint); background:#173630; border-radius:5px; padding:2px 6px; font:600 11px var(--mono)}
+#squad,.inspector,#events {overflow:auto; overscroll-behavior:contain; overflow-anchor:none}
+#squad {padding:9px; display:grid; gap:7px; align-content:start}
+.card {
+  cursor:pointer; display:grid; gap:6px; padding:9px 10px; border:1px solid #2c3746;
+  border-radius:9px; background:#171e28; font-size:12px; min-width:0; line-height:1.25;
 }
+.card:hover {background:#1c2632; border-color:#576579}
+.card.selected {border-color:var(--mouse); box-shadow:inset 3px 0 var(--mouse); background:color-mix(in srgb,var(--mouse) 7%,#151d27)}
+.card .row {gap:7px; min-width:0}
+.dot {display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--mouse); flex:none}
+.mid {font:600 12px var(--mono); color:var(--mouse); letter-spacing:.015em}
+.healthbar {height:6px; flex:1; min-width:25px}
+.healthbar i {background:var(--hp)}
+.hp {color:var(--hp); font:600 11px var(--mono); white-space:nowrap}
+.follow {padding:3px 7px; font-size:11px; min-width:68px; line-height:14px}
+button[aria-pressed=true] {color:var(--mint); border-color:#337767; background:#14352e}
+.risk {font-weight:600; font-size:11px; color:var(--red)}
+.badges {display:flex; flex-wrap:wrap; gap:3px}
+.badge {font-size:11px; white-space:nowrap; padding:2px 4px; border-radius:4px; background:#253040; color:#c6d4e3}
+.badge.off {color:#8595a9; background:#1e2733}
+.badge.gear {color:#b3d4ff; background:#223959}
+.badge.ok {color:#86f2cc; background:#173d36}
+.badge.gold {color:#ffd078; background:#3c3223}
+.badge.cd {color:#ffc090; background:#49312a}
+.location,.intent {display:flex; gap:7px; align-items:center; flex-wrap:wrap; min-width:0; font:11px/1.3 var(--mono)}
+.location {color:#cfdae8}
+.intent {color:#a9c7ff; overflow-wrap:anywhere}
+.intent .move {margin-left:auto; color:var(--muted)}
+.move.issue {color:var(--red)}
+.arrow {color:var(--mouse); font-weight:700; font-size:13px}
+.empty-row {font-size:12px; color:var(--muted); padding:16px 10px; text-align:center}
 
-.zoom,#turnLabel,.numeric,dd,.coord,code {
-  font-family: ui-monospace,"SFMono-Regular",Consolas,monospace;
-  font-variant-numeric: tabular-nums;
+.intel {grid-area:intel; border-right:1px solid var(--line)}
+.feed {flex:1; min-height:138px}
+.feed .panel-head {justify-content:space-between}
+.feed .panel-head span {color:var(--muted); font:11px var(--mono)}
+#events {padding:0 13px}
+.event {display:grid; grid-template-columns:40px minmax(0,1fr); padding:10px 0; align-items:start; gap:5px; border-bottom:1px solid #222c38}
+.event-time,.jump {font-size:11px; text-align:left; padding:1px 0; border:0; background:none; color:var(--muted)}
+.jump {color:var(--blue); border-bottom:1px dotted #6886af; line-height:1.1}
+.event b {font-size:12px; font-weight:600; overflow-wrap:anywhere}
+.event .row {gap:6px; margin-top:3px; flex-wrap:wrap}
+.event .mid {font-size:11px; font-weight:500}
+.event .mid:before {display:inline-block; content:""; border-radius:50%; width:6px; height:6px; margin-right:5px; background:currentColor}
+.inspector {flex:none; max-height:48%; border-top:1px solid var(--line); background:#141b25}
+details {border-bottom:1px solid var(--line); padding:10px 14px; font-size:12px}
+summary {cursor:pointer; font-size:12px; color:#cad7e6}
+details[open] summary {margin-bottom:10px; color:var(--text)}
+dl {display:grid; grid-template-columns:auto minmax(0,1fr); gap:5px 8px}
+dd {text-align:right; overflow-wrap:anywhere; font-size:11px}
+details li {padding:4px 0; overflow-wrap:anywhere}
+.legend {display:grid; grid-template-columns:1fr 1fr; gap:6px; color:var(--muted)}
+.legend span:before {content:""; display:inline-block; width:8px; height:8px; border-radius:2px; background:var(--dot); margin-right:5px}
+@media(min-width:1250px) and (max-height:970px) {
+  #squad {gap:5px; padding:6px 8px}
+  .card {padding:6px 9px; gap:4px}
+  .event {padding:8px 0}
 }
-
-.zoom {
-  color: var(--muted);
-  font-size: 12px;
+@media(max-width:1380px) {
+  .metric {padding:0 12px}
+  .badge {padding:2px 4px; font-size:10.5px}
+  .toolbar {padding:9px}
+  .layer span {padding-inline:6px}
+  #lvFile {max-width:186px}
 }
-
-.stage {
-  position: relative;
-  flex: 1;
-  min-height: 220px;
-  background: #10191d;
-  overflow: hidden;
+@media(max-width:1249px) {
+  main {grid-template-columns:minmax(0,1fr) 380px; grid-template-rows:minmax(0,1fr) clamp(168px,24dvh,245px); grid-template-areas:"map squad" "intel squad"}
+  .intel {display:grid; grid-template-columns:minmax(0,1.6fr) minmax(190px,1fr); border:0; border-top:1px solid var(--line)}
+  .inspector {max-height:none; border-left:1px solid var(--line); border-top:0}
+  .event {padding:6px 0}
+  .feed .panel-head {min-height:36px; padding:6px 12px}
+  .totals {grid-template-columns:auto auto auto 1fr auto auto}
+  .metric {padding:0 10px}
+  .api {gap:6px 10px}
+  .team {display:none}
+  #squad {gap:5px; padding:7px}
+  .card {padding:7px 9px; gap:4px}
 }
-
-.stage.drag {
-  outline: 3px dashed var(--mint);
-  outline-offset: -7px;
+@media(max-width:1100px) {
+  .totals {grid-template-columns:repeat(3,minmax(0,1fr)) auto; row-gap:10px; padding:10px 0}
+  .metric:nth-child(4) {grid-area:2/1/3/4; border-left:0; display:flex; align-items:center; gap:14px}
+  #losses {flex:1}
+  .source {display:none}
+  .ratio {grid-area:2/4; grid-template-columns:auto auto; align-items:center; gap:6px}
+  .ratio .meter {display:none}
+  .metric strong {font-size:18px}
+  #lvStat:not(.issue) {display:none}
+  #liveBar {gap:7px}
+  header {gap:8px; padding:0 10px}
+  .layer span {font-size:11px; padding:4px 5px}
+  .toolbar>svg {display:none}
+  .toolbar {gap:5px}
+  .tools #center span {display:none}
 }
-
-.stage canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  touch-action: none;
-  cursor: grab;
+@media(min-width:871px) and (max-height:875px) {
+  header {min-height:50px}
+  .totals {padding:9px 0}
+  .panel-head {min-height:42px; padding-block:7px}
+  #squad {gap:4px; padding:6px}
+  .card {padding:5px 8px; gap:3px}
+  .badge {font-size:10.5px; padding:1px 4px}
+  .follow {padding:1px 6px}
+  .location,.intent {line-height:1.2}
+  .arrow {font-size:12px}
+  .event {padding-block:7px}
 }
-
-.stage canvas:active {
-  cursor: grabbing;
+@media(max-width:870px) {
+  body {height:auto; min-height:100dvh}
+  header {flex-wrap:wrap; padding:10px 12px}
+  .open {margin-left:auto}
+  #filename {max-width:32vw}
+  #liveSlot {order:5; flex:1 0 100%}
+  #liveBar {justify-content:flex-start; flex-wrap:wrap; font-size:11px}
+  #lvFile {flex:1; max-width:200px}
+  main {grid-template-columns:1fr; grid-template-rows:max(54dvh,380px) auto auto; grid-template-areas:"map" "squad" "intel"}
+  .squad-panel {border-left:0; border-top:1px solid var(--line)}
+  #squad {grid-template-columns:repeat(auto-fit,minmax(min(100%,345px),1fr)); overflow:visible}
+  .intel {min-height:245px; max-height:450px}
+  #overview {width:85px}
+  .coord {bottom:8px; left:8px}
+  .tools {bottom:8px; right:8px}
+  .totals {grid-template-columns:auto 1fr auto; gap:9px 0}
+  .metric:nth-child(4) {display:grid; grid-template-columns:auto 1fr; gap:12px; white-space:normal}
+  .ratio {grid-area:3/1/4/2; border:0; grid-template-columns:auto}
+  .api {grid-area:3/2/4/4; grid-template-columns:auto auto; align-content:center}
 }
-
-.empty {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-content: center;
-  text-align: center;
-  pointer-events: none;
-}
-
-.empty b {
-  font-size: 22px;
-  font-weight: 550;
-  letter-spacing: -.035em;
-}
-
-.empty span {
-  color: var(--muted);
-  font-size: 13px;
-  margin-top: 5px;
-}
-
-.empty[hidden] {
-  display: none;
-}
-
-.coord {
-  position: absolute;
-  bottom: 10px;
-  left: 14px;
-  font-size: 11px;
-  color: var(--muted);
-  pointer-events: none;
-  background: #10191dcc;
-  padding: 2px 4px;
-}
-
-.timeline {
-  flex-wrap: wrap;
-  border-top: 1px solid var(--line);
-  min-height: 61px;
-}
-
-.timeline input {
-  flex: 1;
-  min-width: 75px;
-  accent-color: var(--mint);
-}
-
-#play {
-  color: var(--mint);
-  min-width: 72px;
-}
-
-#turnLabel {
-  min-width: 58px;
-  text-align: right;
-}
-
-.timeline button {
-  padding-inline: 10px;
-}
-
-aside {
-  border-left: 1px solid var(--line);
-  background: var(--pane);
-  overflow: auto;
-  padding: 2px 19px 24px;
-}
-
-section,details {
-  border-bottom: 1px solid var(--line);
-  padding: 15px 0;
-}
-
-h2,summary {
-  font-size: 14px;
-  letter-spacing: .01em;
-  font-weight: 650;
-  margin: 0 0 10px;
-}
-
-summary {
-  cursor: pointer;
-  margin: 0;
-}
-
-details[open] summary {
-  margin-bottom: 10px;
-}
-
-dl {
-  display: grid;
-  grid-template-columns: auto minmax(0,1fr);
-  gap: 5px 8px;
-  margin: 0;
-}
-
-dt {
-  color: var(--muted);
-}
-
-dd {
-  margin: 0;
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-
-ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-li {
-  padding: 4px 0;
-  overflow-wrap: anywhere;
-}
-
-li+li {
-  border-top: 1px solid #2c373c;
-}
-
-.muted {
-  color: var(--muted);
-}
-
-.issue {
-  color: var(--red);
-}
-
-.legend {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px 3px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.legend span:before {
-  content: "";
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  border-radius: 2px;
-  background: var(--dot);
-  margin-right: 6px;
-}
-
-@media(max-width:790px) {
-  main {
-    grid-template-columns: minmax(0,1fr) 245px;
-  }
-
-  .timeline,.toolbar {
-    padding: 8px;
-  }
-
-  .timeline {
-    gap: 4px;
-  }
-
-  header {
-    padding: 0 12px;
-  }
-
-  .filename {
-    max-width: 20vw;
-  }
-
-}
-
-@media(max-width:610px) {
-  header {
-    height: 54px;
-  }
-
-  .sub {
-    display: none;
-  }
-
-  main {
-    height: auto;
-    display: block;
-  }
-
-  .maparea {
-    height: 66dvh;
-    min-height: 360px;
-  }
-
-  aside {
-    border-left: 0;
-    border-top: 1px solid var(--line);
-  }
-
-  .timeline input {
-    order: 2;
-    flex-basis: 75%;
-  }
-
-  #turnLabel {
-    order: 3;
-  }
-
-  .open {
-    padding: 6px 9px;
-  }
-
+@media(max-width:560px) {
+  .metric {padding:0 9px}
+  #round,.caption,.loss-head,#losses span {font-size:11px}
+  #round {max-width:110px}
+  #losses b {display:block; margin:0; font-size:12px}
+  .metric small,.api {font-size:10px}
+  .timeline {gap:4px; padding:8px}
+  .timeline input {order:2; flex-basis:55%}
+  #turnLabel {margin-left:auto}
+  .intel {display:block; max-height:none}
+  .feed {max-height:380px}
+  .inspector {max-height:none; border-left:0}
+  .panel-head {padding:9px; gap:6px}
+  .panel-head h2 {font-size:13px}
+  .panel-head select,.panel-head button {padding-inline:4px}
+  .brand {gap:6px}
+  h1 {font-size:17px}
+  #filename {order:6; max-width:100%; flex-basis:100%; text-align:left}
+  #filename:empty {display:none}
+  .toolbar .check {margin-left:0}
 }
 </style>
-    <header>
-      <span class="mark" aria-hidden="true"></span>
-      <h1>DatsEscape</h1>
-      <span class="sub">Просмотр раунда</span>
-      <span class="filename" id="filename" role="status"></span>
-      <label class="open">Открыть JSONL<input id="file" type="file" accept=".jsonl,.ndjson,application/json,text/plain">
-      </label>
-    </header>
-    <main>
-      <div class="maparea">
-        <div class="toolbar">
-          <strong>Карта арены</strong>
-          <span class="zoom" id="zoom">100%</span>
-          <button id="center" disabled>Center on Mice</button>
-        </div>
-        <div class="stage" id="stage">
-          <canvas id="map" tabindex="0" aria-label="Карта раунда. Колесо меняет масштаб, перетаскивание перемещает карту."></canvas>
-          <div class="empty" id="empty">
-            <b>Откройте запись раунда</b>
-            <span>Перетащите файл .jsonl на карту</span>
-          </div>
-          <span class="coord" id="coord"></span>
-        </div>
-        <nav class="timeline" aria-label="Управление воспроизведением">
-          <button id="prev" disabled>Prev</button>
-          <button id="play" disabled>Play</button>
-          <button id="next" disabled>Next</button>
-          <select id="speed" aria-label="Скорость" disabled>
-            <option value="1">1x</option>
-            <option value="4">4x</option>
-            <option value="10">10x</option>
-          </select>
-          <input id="slider" type="range" min="0" max="0" value="0" aria-label="Ход" disabled>
-          <output id="turnLabel">— / —</output>
-        </nav>
+</head>
+<body>
+<header>
+  <div class="row brand">
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13a5 5 0 1 1 6-7h4a5 5 0 1 1 6 7l-5 6q-3 4-6 0Z"/><path d="M8 12h.1M16 12h.1M11 17h2"/></svg>
+    <h1>DatsEscape</h1>
+  </div>
+  <span class="team">MID_TEAM</span>
+  <span id="deploy" hidden></span>
+  <div id="liveSlot"></div>
+  <span id="filename" role="status"></span>
+  <label class="open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19h18l1-11H10l-2-3H3Z"/><path d="M7 13h10"/></svg>Открыть JSONL<input id="file" type="file" accept=".jsonl,.ndjson,application/json,text/plain"></label>
+</header>
+<section class="totals" aria-label="Сводка раунда">
+  <div class="metric"><span class="caption" id="round">Раунд</span><strong id="turn">T —</strong></div>
+  <div class="metric"><span class="caption">До центра</span><strong id="distance">—</strong></div>
+  <div class="metric"><span class="caption">В пути / сдано</span><strong class="warn"><span id="carried">—</span> <small>/</small> <span class="good" id="delivered">—</span> <span title="Монеты">●</span></strong></div>
+  <div class="metric">
+    <div class="loss-head">Потери <b id="lossTotal">—</b><span id="source" class="source"></span></div>
+    <div id="losses"></div>
+  </div>
+  <div class="metric ratio" id="ratioBox">
+    <span class="caption">Ловушек / смерть</span>
+    <strong id="ratio"><span id="ratioValue">—</span> <small>/ 12.4</small></strong>
+    <div class="meter"><i id="ratioFill" style="width:0"></i></div>
+  </div>
+  <div class="metric api" aria-label="Состояние API">
+    <span>RTT p95 <b id="rtt">—</b></span><span>429 <b id="n429">—</b></span>
+    <span>invalid <b id="invalid">—</b></span><span>unknownKeys <b id="unknown">—</b></span>
+  </div>
+</section>
+<main>
+  <div class="maparea">
+    <div class="toolbar" aria-label="Слои карты">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
+      <label class="layer" style="--tint:var(--mint)"><input type="checkbox" data-layer="paths" checked><span>Пути</span></label>
+      <label class="layer" style="--tint:var(--red)" title="Люки и телепорты из /logs. Шары всегда видны"><input type="checkbox" data-layer="traps" checked><span>Ловушки /logs</span></label>
+      <label class="layer" style="--tint:#6bd6ff" title="Проверенный пол по результатам выполненных ходов"><input type="checkbox" data-layer="safe" checked><span>OwnSafe</span></label>
+      <label class="layer" style="--tint:var(--gold)"><input type="checkbox" data-layer="loot" checked><span>Лут</span></label>
+      <label class="layer" style="--tint:var(--violet)"><input type="checkbox" data-layer="labels" checked><span>ID / HP</span></label>
+      <label class="check" title="Автоматически помещать в кадр весь отряд"><input id="lvAutoCenter" type="checkbox" checked>Весь отряд</label>
+    </div>
+    <div class="stage" id="stage">
+      <canvas class="surface" id="terrain" hidden aria-hidden="true"></canvas>
+      <canvas class="surface" id="safeFloor" hidden aria-hidden="true"></canvas>
+      <canvas class="surface" id="sight" hidden aria-hidden="true"></canvas>
+      <div id="grid" aria-hidden="true"></div>
+      <canvas id="map" tabindex="0" aria-label="Карта раунда. Колесо меняет масштаб, перетаскивание перемещает карту. Стрелки листают ходы, пробел включает воспроизведение."></canvas>
+      <div class="empty" id="empty"><b id="emptyTitle">Откройте запись раунда</b><span id="emptyHint">Перетащите файл .jsonl на карту</span></div>
+      <canvas id="overview" width="260" height="260" hidden aria-label="Обзор арены" title="Вся арена. Нажмите для перехода"></canvas>
+      <span class="coord" id="coord"></span>
+      <div class="tools">
+        <button id="center" title="Показать всех мышей" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></svg><span>К отряду</span></button>
+        <button id="minus" aria-label="Отдалить">−</button><span id="zoom">100%</span><button id="plus" aria-label="Приблизить">+</button>
       </div>
-      <aside>
-        <section>
-          <h2>Состояние хода</h2>
-          <dl id="state"></dl>
-        </section>
-        <section>
-          <h2>Поход</h2>
-          <dl id="trip"></dl>
-        </section>
-        <details open>
-          <summary>Результаты действий</summary>
-          <ul id="moves"></ul>
-        </details>
-        <details open>
-          <summary>События ловушек</summary>
-          <ul id="events"></ul>
-        </details>
-        <details open>
-          <summary>Изменения API и предупреждения</summary>
-          <ul id="warnings"></ul>
-        </details>
-        <details>
-          <summary>Отряд и цели</summary>
-          <ul id="squad"></ul>
-        </details>
-        <section>
-          <h2>Обозначения</h2>
-          <div class="legend">
-            <span style="--dot:#8ae0c3">Наши мыши</span>
-            <span style="--dot:#f6c66e">Монеты</span>
-            <span style="--dot:#708997">Стены</span>
-            <span style="--dot:#7b77bd">Спавн</span>
-            <span style="--dot:#eda9ff">Оценка центра</span>
-            <span style="--dot:#b5ff64">Клетки выхода</span>
-            <span style="--dot:#ff947b">Ловушки</span>
-          </div>
-        </section>
-      </aside>
-    </main>
-    <script>
-
+    </div>
+    <nav class="timeline" aria-label="Управление воспроизведением">
+      <button id="prev" title="Предыдущий ход (←)" aria-label="Предыдущий ход" disabled>❮</button>
+      <button id="play" title="Воспроизведение (пробел)" aria-label="Воспроизведение" disabled>▶</button>
+      <button id="next" title="Следующий ход (→)" aria-label="Следующий ход" disabled>❯</button>
+      <select id="speed" aria-label="Скорость" disabled><option value="1">1×</option><option value="4">4×</option><option value="10">10×</option></select>
+      <input id="slider" type="range" min="0" max="0" value="0" aria-label="Ход" disabled>
+      <output id="turnLabel">— / —</output>
+    </nav>
+  </div>
+  <aside class="squad-panel" aria-label="Отряд и цели">
+    <div class="panel-head">
+      <h2>Отряд и цели</h2><span class="count" id="alive">—</span>
+      <select id="sort" aria-label="Сортировка мышей"><option value="distance">К центру</option><option value="cargo">По монетам</option></select>
+      <button id="best" title="Следить за первой мышью с учётом сортировки" aria-pressed="false">За лидером</button>
+    </div>
+    <ul id="squad"></ul>
+  </aside>
+  <aside class="intel" aria-label="События и подробности">
+    <section class="feed">
+      <div class="panel-head"><h2>Лента событий</h2><span id="feedLabel">/logs</span></div>
+      <ul id="events"></ul>
+    </section>
+    <div class="inspector">
+      <details><summary>Состояние хода</summary><dl id="state"></dl></details>
+      <details><summary id="tripTitle">Поход</summary><dl id="trip"></dl></details>
+      <details><summary>Результаты действий</summary><ul id="moves"></ul></details>
+      <details><summary>События ловушек</summary><ul id="trapEvents"></ul></details>
+      <details><summary id="warningTitle">API и предупреждения</summary><ul id="warnings"></ul></details>
+      <details><summary>Обозначения</summary>
+        <div class="legend">
+          <span style="--dot:#61e5c0">Цвет отряда по ID</span><span style="--dot:#ff838d">Противник</span>
+          <span style="--dot:#ffce70">● Монеты</span><span style="--dot:#ffdc92">△ Сыр</span>
+          <span style="--dot:#dfae83">▣ Мешок</span><span style="--dot:#748ba2">Стены</span>
+          <span style="--dot:#7b77bd">Спавн</span><span style="--dot:#eda9ff">Центр</span>
+          <span style="--dot:#b5ff64">Выход</span><span style="--dot:#267493">OwnSafe</span>
+          <span style="--dot:#ff947b">⊠ Люк · ↯ Телепорт</span><span style="--dot:#ff7159">Шар и его путь</span>
+        </div>
+      </details>
+    </div>
+  </aside>
+</main>
+<script>
 "use strict";
 const el = id => document.getElementById(id), canvas = el("map"), ctx = canvas.getContext("2d");
-const key = p => p.join(","), delta = {
-  up: [0, -1],
-  down: [0, 1],
-  left: [-1, 0],
-  right: [1, 0]
-};
+const key = p => p.join(","), delta = {up:[0,-1], down:[0,1], left:[-1,0], right:[1,0]};
 let frames = [], index = -1, memory, priorRound, timer = null, loading = 0;
 let scale = 34, cx = 0, cy = 0, width = 0, height = 0, grab = null;
+let liveSummary = null, onLocalFile = () => {}, onInspect = () => {};
 function blank() {
   return {
-    grid: new Map(),
-    loot: new Map(),
-    traps: new Map(),
-    seenLogs: new Set(),
-    arenaTimes: [],
-    spawns: new Map(),
-    evacuationCells: new Map(),
-    confirmed: [],
-    candidates: [],
-    estimate: null
+    grid:new Map(), loot:new Map(), traps:new Map(), ownSafe:new Map(), caution:new Map(), seenLogs:new Set(),
+    arenaTimes:[], spawns:new Map(), evacuationCells:new Map(), confirmed:[], candidates:[],
+    estimate:null, colors:new Map(), feed:[], keys:new Set(), rtts:[], n429:0, invalid:0,
+    loss:{hatch:0, ball:0, enemy:0, spawn:0, recall:0}, hits:0, delivered:0,
+    squadSize:0, previous:null, last:null, raster:null
   };
 }
-// Offline files and live chunks use the same exchange decoder and round keys.
+const layers = {paths:true, traps:true, safe:true, loot:true, labels:true};
+const palette = ["#5ce6be","#ffbb63","#86b4ff","#ed94cf","#c4e979","#c0a1ff","#65dced","#ff977b"];
+let selectedId = null, followMode = "", marker = null;
+const point = p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+const pos = p => point(p) ? "[" + p[0] + ", " + p[1] + "]" : "—";
+const same = (a,b) => point(a) && point(b) && a[0] === b[0] && a[1] === b[1];
+const living = a => (a.mice || []).filter(v => point(v.position) && v.hp !== 0 && v.alive !== false);
+function arenaCenter(a, m) {
+  if (point(a.size) && a.size[0] > 0 && a.size[1] > 0) return a.size.map(n => Math.floor(n/2));
+  return m?.estimate?.valid ? m.estimate.center : null;
+}
+function mouseColor(id, m = memory) {
+  if (!m.colors.has(id)) {
+    const n = m.colors.size;
+    m.colors.set(id, palette[n] || "hsl(" + (n*137.508 % 360) + " 78% 72%)");
+  }
+  return m.colors.get(id);
+}
+
+// The live stream can split arena, move, logs and debug across different chunks.
 function ingestExchange(r, byTurn, ordered) {
+  if (!r || typeof r !== "object") return;
   const a = r.rawResp;
   const good = r.httpStatus >= 200 && r.httpStatus < 300 && !r.parseErr && !r.debug?.error;
   const arena = r.kind === "arena" && good && typeof a?.roundId === "string";
   const id = arena ? a.roundId : r.roundId, turn = arena ? a.turnNo : r.turnNo;
   if (id == null || turn == null) return;
-  const k = JSON.stringify([id, turn]);
-  if (!byTurn.has(k))
-    byTurn.set(k, {id, turn, keys: new Set(), warnings: [], paths: [], debug: {}, logs: []});
+  const k = JSON.stringify([id,turn]);
+  if (!byTurn.has(k)) byTurn.set(k, {
+    id,turn, keys:new Set(), warnings:[], paths:[], accepted:false, debug:{}, logs:[],
+    rtts:[], n429:0, frameNo:-1
+  });
   const f = byTurn.get(k);
   for (const u of r.unknownKeys || []) f.keys.add(u);
+  if (r.httpStatus === 429) f.n429++;
+  if (r.httpStatus && Number.isFinite(r.latencyMs)) f.rtts.push(r.latencyMs);
   if (r.parseErr) f.warnings.push(r.kind + " · " + r.parseErr);
   if (r.debug?.error) f.warnings.push(r.kind + " · " + r.debug.error);
   if (arena) {
-    if (!f.arena) ordered.push(f);
+    if (!f.arena) f.frameNo = ordered.push(f)-1;
     if (f.arena?.evacuationCells?.length) {
-      const exits = new Map(f.arena.evacuationCells.map(p => [key(p), p]));
-      for (const p of a.evacuationCells || []) exits.set(key(p), p);
-      f.arena = {...a, evacuationCells: [...exits.values()]};
-    } else {
-      f.arena = a;
-    }
+      const exits = new Map(f.arena.evacuationCells.map(p => [key(p),p]));
+      for (const p of a.evacuationCells || []) exits.set(key(p),p);
+      f.arena = {...a, evacuationCells:[...exits.values()]};
+    } else f.arena = a;
     f.ts = Date.parse(r.ts);
     f.rtt = r.latencyMs;
   } else if (r.kind === "logs" && good && Array.isArray(a)) {
     f.logs.push(...a);
-  } else if (r.kind === "move" && r.rawReq?.mice) {
-    f.paths = r.rawReq.mice;
+  } else if (r.kind === "move" && Array.isArray(r.rawReq?.mice)) {
+    const accepted = good && a?.code === 0 && !a.errors?.length;
+    if (!f.accepted || accepted) {
+      f.paths = r.rawReq.mice;
+      f.accepted = accepted;
+    }
+    if (!accepted) f.warnings.push("move · " + (a?.message || "команда не подтверждена"));
   } else if (r.kind === "tick_summary") {
     f.debug = r.debug || {};
     f.warnings.push(...(f.debug.warnings || []));
   }
   return f;
 }
-
 function readFrames(text) {
   const byTurn = new Map(), ordered = [];
   let lineNo = 0;
@@ -553,530 +489,1094 @@ function readFrames(text) {
   return ordered;
 }
 
-function applyLogTraps(f, m) {
+// /logs is a rolling window. Match its timestamp to the action between two arenas,
+// not the later tick on which the log batch happened to be fetched.
+function eventTime(m, f, time) {
+  const ts = Date.parse(time), times = m.arenaTimes;
+  let lo = 0, hi = times.length;
+  if (!Number.isFinite(ts)) return {turn:f.turn, frame:f, approximate:true, ts:f.ts};
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (times[mid].ts < ts) lo = mid+1;
+    else hi = mid;
+  }
+  const after = times[lo]?.frame, before = times[lo-1]?.frame;
+  const precise = after && before && after.turn === before.turn+1;
+  const frame = after || f;
+  return {turn:precise ? before.turn : frame.turn, frame, approximate:!precise, ts};
+}
+function rememberTrap(m, p, type, again) {
+  const k = key(p);
+  clearSafe(m,p);
+  m.caution.delete(k);
+  if (!m.traps.has(k) || again >= m.traps.get(k).again) m.traps.set(k,{p,type,again});
+}
+function logInfo(msg, m) {
+  const s = msg.toLowerCase();
+  const fatal = /died|killed|eliminated|crushed|\(hp 0[)/]/.test(s);
+  const amount = /(?:damage |for )(\d+)/.exec(s)?.[1];
+  const damage = amount && !fatal ? " −" + amount + " HP" : "";
+  const shield = s.includes("cap shattered") ? " · кепка" : "";
+  let label, cls = "warn", cause, type;
+  if (/evacuat|escaped|delivered/.test(s) && !/not |fail/.test(s)) {
+    const coins = Number(/(\d+)\s*coin/.exec(s)?.[1] || 0);
+    m.delivered += coins;
+    label = "Эвакуация" + (coins ? " · +" + coins + " ●" : "");
+    cls = "good";
+  } else if (/rolling ball/.test(s)) {
+    if (/damage|hit by/.test(s)) m.hits++;
+    label = "Шар" + damage + shield;
+    if (fatal) cause = "ball";
+  } else if (/hatch/.test(s)) {
+    if (/fell into|took damage/.test(s)) m.hits++;
+    type = "hatch";
+    label = "Люк" + damage + shield;
+    if (fatal) cause = "hatch";
+  } else if (/teleported/.test(s)) {
+    type = "teleport";
+    m.hits++;
+    label = "Телепорт";
+    cls = "violet";
+  } else if (/killed by (a hit|an enemy)/.test(s)) {
+    cause = "enemy";
+    label = "Враг";
+  } else if (/died (from overstaying in the spawn|in spawn)/.test(s)) {
+    cause = "spawn";
+    label = "Спавн";
+  } else if (/recalled/.test(s)) {
+    cause = "recall";
+    label = "Отзыв";
+  } else if (fatal) {
+    label = "Гибель";
+  } else if (/picked up/.test(s)) {
+    const item = s.split("picked up").pop().replace(/^ from a bag:\s*/,"").split(/[;(]/)[0].trim()
+      .replace(/\bcoins?\b/g,"●").replace(/cheese/g,"сыр").replace(/cap\b/g,"кепка")
+      .replace(/boots/g,"сапоги").replace(/belt/g,"пояс").replace(/armor/g,"броня");
+    label = (s.includes("from a bag") ? "Мешок · " : "+ ") + item;
+    cls = "blue";
+  } else if (/ate .*cheese/.test(s)) {
+    label = "Лечение" + (s.includes("->") ? " · " + s.split("->").pop().trim() + " HP" : "");
+    cls = "good";
+  } else if (/was hit in the /.test(s)) {
+    label = "Удар врага" + damage;
+    cls = "issue";
+  } else if (/respawned/.test(s)) {
+    label = "Новый поход";
+    cls = "blue";
+  } else return null;
+  if (cause) m.loss[cause]++;
+  if (fatal && cause) label = "Гибель · " + label.toLowerCase();
+  return {label,cls:fatal ? "issue" : cls,cause,type,fatal};
+}
+function applyLogTraps(f,m) {
   for (const l of f.logs) {
     const msg = l?.message;
     if (typeof msg !== "string") continue;
-    const k = JSON.stringify([l.time, msg]);
+    const k = JSON.stringify([l.time,msg]);
     if (m.seenLogs.has(k)) continue;
     m.seenLogs.add(k);
-    const match = /\b(hatch(?: trap)? at|teleported)\s*\[\s*(-?\d+)(?:\s*,\s*|\s+)(-?\d+)\s*\]/i.exec(msg);
-    if (!match) continue;
-    const p = [Number(match[2]), Number(match[3])], type = /^teleported$/i.test(match[1]) ? "teleport" : "hatch";
-    const ts = Date.parse(l.time);
-    const observed = m.arenaTimes.find(a => a.ts >= ts);
-    const again = (observed ? observed.turn : f.turn) + 5;
-    if (!m.traps.has(key(p)) || again >= m.traps.get(key(p)).again)
-      m.traps.set(key(p), {p, type, again});
-  }
-}
-
-function rememberEvacuationCells(f, m) {
-  for (const p of f.arena.evacuationCells || []) {
-    const k = key(p);
-    m.evacuationCells.set(k, p);
-    if (!m.grid.has(k) || m.grid.get(k).t <= f.turn)
-      m.grid.set(k, {p, wall: false, t: f.turn});
-  }
-}
-
-function accumulate(f) {
-  if (priorRound !== f.id) {
-    memory = blank();
-    priorRound = f.id
-  }
-  const a = f.arena, t = f.turn, m = memory;
-  m.arenaTimes.push({turn: t, ts: f.ts + (f.rtt || 0)});
-  applyLogTraps(f, m);
-  for (const p of a.cells || []) {
-    m.grid.set(key(p), {p, wall: false, t});
-    m.loot.delete(key(p))
-  }
-  for (const p of a.walls || []) {
-    m.grid.set(key(p), {p, wall: true, t});
-    m.loot.delete(key(p))
-  }
-  rememberEvacuationCells(f, m);
-  const fresh = new Map();
-  function add(p, mark, color) {
-    const k = key(p);
-    if (!fresh.has(k))
-      fresh.set(k, {p, marks: [], t});
-    fresh.get(k).marks.push({mark, color})
-  }
-  for (const [kind, mark, color] of [["coins", "●", "#f6c66e"], ["cheese", "△", "#ffdc92"]]) {
-    for (const c of a[kind] || []) {
-      const amount = c.length >= 3 && c[2] > 0 ? c[2] : 1;
-      add([c[0], c[1]], mark + amount, color);
+    const info = logInfo(msg,m);
+    if (!info) continue;
+    const {turn,frame,ts,approximate} = eventTime(m,f,l.time);
+    const id = /\bmouse\s+([\w-]+)/i.exec(msg)?.[1];
+    const points = [...msg.matchAll(/\[\s*(-?\d+)(?:\s*,\s*|\s+)(-?\d+)\s*\]/g)]
+      .map(v => [+v[1],+v[2]]);
+    if (info.type && points.length) rememberTrap(m,points[0],info.type,turn+5);
+    // A message such as "was killed by a hit" has no coordinates of its own.
+    const result = frame.arena.moves?.find(v => v.mouseId === id);
+    if (!points.length && point(result?.position)) points.push(result.position);
+    if (points.length && /rolling ball/i.test(msg) && m.caution.get(key(points[0])) === turn)
+      m.caution.delete(key(points[0]));
+    const event = {...info,turn,approximate,frameNo:frame.frameNo,ts,id,msg,points};
+    // The server often emits both a cause and a generic "died at" for one death.
+    const other = info.fatal && id && m.feed.findIndex(e => e.fatal && e.turn === turn && e.id === id);
+    if (Number.isInteger(other) && other >= 0) {
+      const prev = m.feed[other];
+      m.feed[other] = {...(info.cause ? event : prev),msg:prev.msg+"\n"+msg,
+        points:prev.points.length ? prev.points : points};
+    } else {
+      m.feed.unshift(event);
+      m.feed.sort((a,b) => b.ts-a.ts);
+      if (m.feed.length > 15) m.feed.length = 15;
     }
   }
-  for (const [kind, mark] of [["boots", "Бт"], ["belts", "П"], ["armors", "Бр"], ["caps", "К"]])
-    for (const p of a[kind] || [])
-      add(p, mark, "#a5bfff");
-  for (const b of a.bags || [])
-    add(b.position, "▣", "#dfae83");
-  for (const [k, v] of fresh)
-    m.loot.set(k, v);
+}
+
+// Rasterise static knowledge at one pixel per cell. Only changed cells are painted;
+// panning never has to walk the full history of the arena.
+function rememberCell(m,p,wall,t) {
+  const k = key(p), old = m.grid.get(k);
+  if (!old || old.wall !== wall) {
+    m.grid.set(k,{p,wall,t});
+    if (m.raster) paintCell(m.raster.base,p,wall);
+    if (wall) clearSafe(m,p);
+  }
+  m.loot.delete(k);
+}
+function clearSafe(m,p) {
+  if (m.ownSafe.delete(key(p)) && m.raster) {
+    m.raster.safe.clearRect(p[0],p[1],1,1);
+    m.raster.miniDirty = true;
+  }
+}
+function rememberEvacuationCells(f,m) {
+  for (const p of f.arena.evacuationCells || []) {
+    m.evacuationCells.set(key(p),p);
+    if (!m.grid.has(key(p)) || m.grid.get(key(p)).t <= f.turn) rememberCell(m,p,false,f.turn);
+  }
+}
+function rememberWalks(f,m) {
+  const prev = m.previous, a = f.arena;
+  // Match the tracker's 12-turn hold on unidentified stops. Another mouse
+  // walking over a recharging hatch must not certify it as safe.
+  for (const [k,t] of m.caution) if (f.turn > t+12) m.caution.delete(k);
+  for (const move of a.moves || []) {
+    if (move.reason === "invalid") m.invalid++;
+    const id = move.mouseId, path = prev?.accepted && prev.paths.find(v => v.id === id)?.path;
+    const end = path?.[move.steps-1];
+    const stop = move.reason === "trap" ? move.position : move.reason === "teleport" ? end : null;
+    if (point(stop)) {
+      clearSafe(m,stop);
+      m.caution.set(key(stop),f.turn-1);
+    }
+    if (!path?.length || move.reason || !move.completed || move.alive === false || move.steps !== path.length) continue;
+    const before = prev.arena.mice?.find(v => v.id === id), after = a.mice?.find(v => v.id === id);
+    if (!before || !after || after.hp <= 0 || !(after.hp >= before.hp) ||
+        !same(end,after.position) || (move.position && !same(move.position,end))) continue;
+    for (const p of path) {
+      const k = key(p);
+      if (m.traps.has(k) || m.caution.has(k) || m.ownSafe.has(k) || m.grid.get(k)?.wall) continue;
+      if (point(a.size) && (p[0] < 0 || p[1] < 0 || p[0] >= a.size[0] || p[1] >= a.size[1])) continue;
+      m.ownSafe.set(k,p);
+      m.raster?.safe.fillRect(p[0],p[1],1,1);
+    }
+  }
+}
+function rememberDebug(f,m) {
+  const d = f.debug;
+  if (Array.isArray(d.spawns)) m.spawns = new Map(d.spawns.map(p => [key(p),p]));
+  if (d.estimate) {
+    m.estimate = d.estimate;
+    m.confirmed = d.confirmed || [];
+    m.candidates = d.candidates || [];
+  }
+  m.squadSize = Math.max(m.squadSize,d.expedition?.startMice || 0);
+}
+function accumulate(f) {
+  if (priorRound !== f.id || !memory) {
+    memory = blank();
+    priorRound = f.id;
+  }
+  const a = f.arena, t = f.turn, m = memory;
+  m.previous = m.last && m.last.turn+1 === t ? m.last : null;
+  m.last = f;
+  m.arenaTimes.push({frame:f,ts:f.ts+(f.rtt || 0)});
+  m.squadSize = Math.max(m.squadSize,a.mice?.length || 0);
+  for (const v of a.mice || []) mouseColor(v.id,m);
+  for (const k of f.keys) m.keys.add(k);
+  m.rtts.push(...f.rtts);
+  m.n429 += f.n429;
+  for (const p of a.cells || []) rememberCell(m,p,false,t);
+  for (const p of a.walls || []) rememberCell(m,p,true,t);
+  rememberEvacuationCells(f,m);
+  rememberWalks(f,m);
+  applyLogTraps(f,m);
+  function add(p,mark,color) {
+    const k = key(p);
+    if (m.loot.get(k)?.t !== t) m.loot.set(k,{p,marks:[],t});
+    m.loot.get(k).marks.push({mark,color});
+  }
+  for (const [kind,mark,color] of [["coins","●","#f6c66e"],["cheese","△","#ffdc92"]]) {
+    for (const c of a[kind] || []) add([c[0],c[1]],mark+(c[2] > 0 ? c[2] : 1),color);
+  }
+  for (const [kind,mark] of [["boots","Бт"],["belts","П"],["armors","Бр"],["caps","К"]])
+    for (const p of a[kind] || []) add(p,mark,"#a5bfff");
+  for (const b of a.bags || []) add(b.position,"▣","#dfae83");
   for (const e of a.trapEvents || [])
-    if (e.type === "hatch" || e.type === "teleport")
-      m.traps.set(key(e.position), {p: e.position, type: e.type, again: t + 5});
-  if (f.debug.estimate || Array.isArray(f.debug.spawns)) {
-    m.spawns.clear();
-    for (const p of f.debug.spawns || [])
-      m.spawns.set(key(p), p);
-  } else if (!m.spawns.size) {
-    for (const mouse of a.mice || [])
-      if (mouse.immunityTurns === 0 && !mouse.pocket?.coins && !mouse.pocket?.cheese)
-        m.spawns.set(key(mouse.position), mouse.position);
+    if (e.type === "hatch" || e.type === "teleport") rememberTrap(m,e.position,e.type,t+5);
+  if (!m.spawns.size && !f.debug.spawns) {
+    for (const v of a.mice || [])
+      if (v.immunityTurns === 0 && !v.pocket?.coins && !v.pocket?.cheese) m.spawns.set(key(v.position),v.position);
   }
-  if (f.debug.estimate) {
-    m.estimate = f.debug.estimate;
-    m.confirmed = f.debug.confirmed || [];
-    m.candidates = f.debug.candidates || []
-  }
+  rememberDebug(f,m);
 }
 function knownExits(m) {
   const cells = new Map(m.evacuationCells);
-  for (const p of m.confirmed) cells.set(key(p), p);
+  for (const p of m.confirmed) cells.set(key(p),p);
   return [...cells.values()];
 }
-function table(id, entries) {
-  const box = el(id);
-  box.replaceChildren();
-  for (const [label, value] of entries) {
-    const dt = document.createElement("dt"), dd = document.createElement("dd");
-    dt.textContent = label;
-    dd.textContent = value ?? "—";
-    box.append(dt, dd)
+function table(id,entries) {
+  el(id).replaceChildren(...entries.flatMap(([label,value]) =>
+    [node("dt","",label),node("dd","",value ?? "—")]));
+}
+function node(tag,cls,text,title) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  if (title) e.title = title;
+  return e;
+}
+function list(id,rows) {
+  if (!rows.length) rows = [["—","muted"]];
+  el(id).replaceChildren(...rows.map(([label,cls]) => node("li",cls,label)));
+}
+const shortId = id => (id || "—").slice(0,6);
+const facing = {up:"↑",down:"↓",left:"←",right:"→"};
+const distance = (p,c) => point(c) ? Math.hypot(p[0]-c[0],p[1]-c[1]) : null;
+const coins = v => v.pocket?.coins ?? 0;
+const lossNames = {hatch:"Люки",ball:"Шары",enemy:"Враги",spawn:"Спавн",recall:"Отзыв"};
+const reference = 12.4;
+function orderedMice(f) {
+  if (!f) return [];
+  const c = arenaCenter(f.arena,memory);
+  const byDistance = (a,b) => distance(a.position,c)-distance(b.position,c);
+  const byCoins = (a,b) => coins(b)-coins(a);
+  const cargo = el("sort").value === "cargo";
+  return living(f.arena).sort((a,b) => (cargo ? byCoins(a,b) || byDistance(a,b) :
+      byDistance(a,b) || byCoins(a,b)) || a.id.localeCompare(b.id));
+}
+function moveResult(v) {
+  if (!v) return ["—","muted"];
+  let label = v.action || "—";
+  if (v.requested || v.steps || label === "move") label += " " + (v.steps ?? 0) + "/" + (v.requested ?? 0);
+  if (v.reason) label += " · reason=" + v.reason;
+  else if (v.completed === false) label += " · прервано";
+  return [label,v.reason || v.completed === false || v.alive === false ? "issue" : ""];
+}
+function apiLight(id,n,unit = "") {
+  const item = el(id);
+  item.textContent = n == null ? "—" : n+unit;
+  item.className = n == null ? "" : n > 0 ? "issue" : "good";
+}
+function summary(f) {
+  const a = f?.arena, m = memory, c = a && arenaCenter(a,m);
+  const mice = a ? living(a) : [];
+  // live_summary is published every five turns. Never mix a different file,
+  // future tick or different round into a historical view.
+  const live = f && index === frames.length-1 && liveSummary?.roundId === f.id &&
+      liveSummary.turnNo <= f.turn && f.turn-liveSummary.turnNo < 5 ? liveSummary : null;
+  const losses = live?.lossEvents || m?.loss;
+  const damage = live?.damageEvents;
+  const traps = damage ? (damage.hatch||0)+(damage.ball||0)+(damage.teleport||0) : m?.hits;
+  const deaths = losses && Object.keys(lossNames).reduce((sum,k) => sum+(losses[k] || 0),0);
+  const ratio = deaths ? traps/deaths : null;
+  el("round").textContent = f?.id || "Раунд";
+  el("round").title = f?.id || "";
+  el("turn").textContent = f ? "Ход " + f.turn : "Ход —";
+  el("distance").textContent = c && mice.length ? Math.min(...mice.map(v => distance(v.position,c))).toFixed(1) : "—";
+  el("carried").textContent = f ? mice.reduce((sum,v) => sum+coins(v),0) : "—";
+  el("delivered").textContent = f ? live?.coinsDelivered ?? m.delivered : "—";
+  el("lossTotal").textContent = deaths ?? "—";
+  el("source").textContent = live ? "LIVE · T"+live.turnNo : f ? "по записи" : "";
+  el("losses").replaceChildren(...Object.entries(lossNames).map(([k,name]) => {
+    const label = node("span","",name);
+    label.append(node("b",losses?.[k] ? "issue" : "",f ? losses[k] || 0 : "—"));
+    return label;
+  }));
+  el("ratioValue").textContent = ratio == null ? "—" : ratio.toFixed(1);
+  el("ratioValue").className = ratio == null ? "muted" : ratio >= reference ? "good" : "warn";
+  el("ratioFill").style.width = Math.min(100,(ratio || 0)*100/reference)+"%";
+  el("ratioBox").title = "Срабатывания люков, шаров и телепортов ("+(traps ?? "—")+
+    ") / потери по пяти причинам ("+(deaths ?? "—")+"). Ориентир "+reference;
+  let p95 = live?.rttP95Ms;
+  if (p95 == null && m?.rtts.length) {
+    const sorted = [...m.rtts].sort((x,y) => x-y);
+    p95 = sorted[sorted.length-1-Math.floor(sorted.length/20)];
+  }
+  const keys = live?.unknownKeys || (m && [...m.keys]);
+  apiLight("rtt",p95 == null ? null : Math.round(p95*10)/10," ms");
+  apiLight("n429",live?.n429 ?? m?.n429);
+  apiLight("invalid",live?.invalidMoves ?? m?.invalid);
+  apiLight("unknown",keys && keys.length+(live?.unknownOverflow || 0));
+  el("unknown").title = keys?.join("\n") || "";
+}
+function badge(text,cls,title) {
+  return node("span","badge "+cls,text,title);
+}
+function card(v,f,c) {
+  const id = v.id, eq = v.equipment || {}, pocket = v.pocket || {}, hp = v.hp;
+  const belt = eq.belt > 0, cap = eq.cap > 0, cheese = pocket.cheese || 0;
+  const warning = hp <= 25 && !cap && !cheese;
+  const g = f.debug.goals?.[id], move = f.arena.moves?.find(r => r.mouseId === id);
+  const [result,cls] = moveResult(move);
+  const li = node("li","card");
+  li.dataset.id = id;
+  li.style.setProperty("--mouse",mouseColor(id));
+  li.style.setProperty("--hp",hp >= 100 ? "#53df91" : hp >= 75 ? "#b4e86a" : hp > 25 ? "#ffae54" : "#ff687a");
+  li.tabIndex = 0;
+  li.setAttribute("aria-label","Центрировать на "+shortId(id)+", "+hp+" HP");
+  const top = node("div","row");
+  const bar = node("div","healthbar"), fill = node("i");
+  fill.style.width = Math.max(0,Math.min(100,hp || 0))+"%";
+  bar.append(fill);
+  top.append(node("span","dot"),node("span","mid",shortId(id),id),bar,node("span","hp",(hp ?? "—")+" HP"));
+  if (warning) top.append(node("span","risk","⚠ Без кепки и сыра","Критические HP, нет ни кепки, ни сыра"));
+  const follow = node("button","follow","Следить");
+  follow.dataset.follow = id;
+  top.append(follow);
+  const supplies = node("div","badges");
+  supplies.append(
+    badge("● "+coins(v)+"/"+(belt?7:5),"gold","Монеты"),
+    badge("Сыр "+cheese+"/"+(belt?4:2),cheese?"gold":"off","Сыр · пояс увеличивает вместимость до 4"),
+    badge((eq.boots?"👢":"spd ")+(v.speed ?? (eq.boots?7:5)),eq.boots?"gear":"","Скорость"),
+    badge("Belt",belt?"gear":"off","Пояс"),badge("Arm",eq.armor?"gear":"off","Броня"),
+    badge("Cap",cap?"gear":"off","Кепка"),
+    badge("Imm "+(v.immunityTurns ?? 0),v.immunityTurns?"ok":"off","Осталось ходов иммунитета"),
+    badge(v.dashCooldown ? "CD "+v.dashCooldown : "Dash OK",v.dashCooldown?"cd":"ok","Рывок")
+  );
+  const loc = node("div","location"), r = distance(v.position,c);
+  loc.append(node("span","",pos(v.position)),node("span","arrow",facing[v.facing] || "·"),
+    node("span","",r == null ? "r = —" : "r = "+r.toFixed(1),r == null ? "" : "До центра "+pos(c)+" · "+r.toFixed(3)));
+  const prev = memory.previous?.arena.mice?.find(b => b.id === id);
+  if (prev && r != null) {
+    const change = Math.round((r-distance(prev.position,c))*10)/10;
+    loc.append(node("span",change < 0 ? "good" : change > 0 ? "issue" : "muted",
+      change < 0 ? "↓"+change : change > 0 ? "↑+"+change : "→0","Изменение расстояния за ход"));
+  }
+  const intent = node("div","intent");
+  intent.append(node("span","",g ? (g.mode || "—") + (g.target ? " "+pos(g.target) : "") : "Цель —","Цель этого хода"),
+    node("span","move "+cls,result,"Результат предыдущего действия"));
+  li.append(top,supplies,loc,intent);
+  return li;
+}
+function selectionUI() {
+  for (const item of el("squad").children) {
+    if (!item.dataset.id) continue;
+    const selected = selectedId === item.dataset.id;
+    item.classList.toggle("selected",selected);
+    const button = item.querySelector(".follow");
+    const active = selected && followMode === "mouse";
+    button.setAttribute("aria-pressed",String(active));
+    button.textContent = active ? "Слежу" : "Следить";
+    button.title = active ? "Остановить слежение" : "Следить за "+shortId(item.dataset.id);
+  }
+  el("best").setAttribute("aria-pressed",String(followMode === "best"));
+}
+function squad(f) {
+  const mice = orderedMice(f), c = f && arenaCenter(f.arena,memory);
+  el("alive").textContent = f ? mice.length+"/"+(memory.squadSize || "—") : "—";
+  el("best").disabled = !f;
+  const box = el("squad"), focused = document.activeElement;
+  const focusId = focused.closest?.(".card")?.dataset.id;
+  const cards = mice.map(v => card(v,f,c));
+  if (!cards.length) cards.push(node("li","empty-row",f ? "Мышей на карте нет" : "Нет записи"));
+  box.replaceChildren(...cards);
+  selectionUI();
+  if (focusId) {
+    const item = cards.find(e => e.dataset.id === focusId);
+    if (item) (focused.dataset.follow ? item.querySelector(".follow") : item).focus({preventScroll:true});
   }
 }
-function list(id, rows) {
-  const box = el(id);
-  box.replaceChildren();
-  if (!rows.length)
-    rows = [["—", "muted"]];
-  for (const [label, cls] of rows) {
-    const li = document.createElement("li");
-    li.textContent = label;
-    li.className = cls || "";
-    box.append(li)
+function feed(m) {
+  const events = m?.feed || [];
+  el("feedLabel").textContent = "/logs"+(events.length ? " · "+events.length : "");
+  if (!events.length) {
+    list("events",[["Пока нет событий","empty-row"]]);
+    return;
   }
-}
-function sidebar(f) {
-  const a = f?.arena || {}, s = f?.debug.expedition || {}, goals = f?.debug.goals || {};
-  const pos = p => p ? "[" + p.join(", ") + "]" : "—";
-  const confirmed = memory ? knownExits(memory) : [];
-  const exit = confirmed.length ? confirmed.map(pos).join(" ") :
-      memory?.candidates.length         ? "? " + memory.candidates.map(pos).join(" ") :
-                                          "—";
-  table("state", [
-    ["turnNo", f?.turn], ["roundId", f?.id], ["RTT", f ? Number(f.rtt || 0).toFixed(1) + " ms" : "—"],
-    ["nextTurnIn", f ? (a.nextTurnIn ?? 0) + " s" : "—"],
-    ["Центр", memory?.estimate?.valid ? pos(memory.estimate.center) : "—"], ["Выход", exit]
-  ]);
-  table("trip", [
-    ["Поход", s.number], ["Мышей", f ? (a.mice || []).length : "—"], ["Потери", s.losses],
-    ["Эвакуировано", s.evacuated], ["Сдано монет", s.deliveredCoins], ["Оценка очков", s.score],
-    ["Среднее ходов", s.averageTurns?.toFixed(1)], ["Очки / 100 ходов", s.netPer100?.toFixed(1)]
-  ]);
-  list(
-      "moves",
-      (a.moves || [])
-          .map(
-              m =>
-                  [(m.mouseId || "—").slice(0, 8) + " · " + (m.action || "—") + " " + (m.steps ?? 0) +
-                       "/" + (m.requested ?? 0) + (m.reason ? " · " + m.reason : "") +
-                       (m.completed === false ? " · прервано" : ""),
-                   m.completed === false || m.reason ? "issue" : ""]));
-  list(
-      "events",
-      (a.trapEvents ||
-       []).map(e => [e.type + " " + pos(e.position) + " · " + (e.mouseId || "—").slice(0, 8)]));
-  list(
-      "warnings",
-      [...(f?.keys || [])].map(k => [k, "issue"]).concat((f?.warnings || []).map(k => [k, "issue"])));
-  list("squad", (a.mice || []).map(m => {
-    const g = goals[m.id];
-    return [
-      m.id.slice(0, 8) + " · " + m.hp + " HP · " + (m.pocket?.coins || 0) + " ●" +
-      (g ? " · " + g.mode + " " + pos(g.target) : "")
-    ]
+  el("events").replaceChildren(...events.map(e => {
+    const row = node("li","event",null,e.msg);
+    const time = node("button","event-time","T"+e.turn,e.approximate ? "Ход наблюдения · время неточно" : "Показать результат хода "+e.turn);
+    time.dataset.frame = e.frameNo;
+    const body = node("div"), links = node("div","row");
+    body.append(node("b",e.cls,e.label));
+    if (e.id) {
+      const mid = node("span","mid",shortId(e.id),e.id);
+      mid.style.setProperty("--mouse",m.colors.get(e.id) || "var(--muted)");
+      links.append(mid);
+    }
+    e.points.forEach((p,i) => {
+      if (i) links.append(node("span","muted","→"));
+      const target = node("button","jump","["+key(p)+"]","Показать "+pos(p)+" на карте");
+      target.dataset.point = key(p);
+      links.append(target);
+    });
+    if (links.childElementCount) body.append(links);
+    row.append(time,body);
+    return row;
   }));
 }
+function sidebar(f) {
+  const a = f?.arena || {}, s = f?.debug.expedition || {}, m = memory;
+  const confirmed = m ? knownExits(m) : [];
+  const exit = confirmed.length ? confirmed.map(pos).join(" ") :
+      m?.candidates.length ? "? "+m.candidates.map(pos).join(" ") : "—";
+  summary(f);
+  squad(f);
+  feed(m);
+  table("state",[
+    ["turnNo",f?.turn],["roundId",f?.id],["RTT",f ? Number(f.rtt || 0).toFixed(1)+" ms" : "—"],
+    ["nextTurnIn",f ? (a.nextTurnIn ?? 0)+" s" : "—"],["Размер",a.size?.join(" × ")],
+    ["Клеток",m?.grid.size],["OwnSafe",m?.ownSafe.size],["Ловушек",m?.traps.size],
+    ["Центр",pos(arenaCenter(a,m))],["Выход",exit]
+  ]);
+  el("tripTitle").textContent = "Поход"+(s.number ? " №"+s.number : "");
+  table("trip",[
+    ["Поход",s.number],["Мышей",f ? living(a).length : "—"],["Потери",s.losses],
+    ["Эвакуировано",s.evacuated],["Сдано монет",s.deliveredCoins],["Оценка очков",s.score],
+    ["Среднее ходов",s.averageTurns?.toFixed(1)],["Очки / 100 ходов",s.netPer100?.toFixed(1)]
+  ]);
+  list("moves",(a.moves || []).map(v => {
+    const [text,cls] = moveResult(v);
+    return [shortId(v.mouseId)+" · "+text,cls];
+  }));
+  list("trapEvents",(a.trapEvents || []).map(e => [e.type+" "+pos(e.position)+" · "+shortId(e.mouseId)]));
+  const warnings = [...(m?.keys || []),...(f?.warnings || [])];
+  el("warningTitle").textContent = "API и предупреждения"+(warnings.length ? " · "+warnings.length : "");
+  el("warningTitle").className = warnings.length ? "issue" : "";
+  list("warnings",warnings.map(t => [t,"issue"]));
+}
+
 function position(p) {
-  return [(p[0] - cx) * scale + width / 2, (p[1] - cy) * scale + height / 2]
+  return [(p[0]-cx)*scale+width/2,(p[1]-cy)*scale+height/2];
 }
 function onscreen(p) {
-  const [x, y] = position(p);
-  return x >= -scale && x <= width + scale && y >= -scale && y <= height + scale
+  return Math.abs(p[0]-cx)*scale <= width/2+scale && Math.abs(p[1]-cy)*scale <= height/2+scale;
 }
-function tile(p, color, inset = 0) {
-  if (!onscreen(p))
-    return;
-  const [x, y] = position(p), r = scale / 2;
+function tile(p,color,inset = 0) {
+  if (!onscreen(p)) return;
+  const [x,y] = position(p), d = Math.max(1,scale-2*inset);
   ctx.fillStyle = color;
-  ctx.fillRect(
-      x - r + inset, y - r + inset, Math.max(1, scale - 2 * inset), Math.max(1, scale - 2 * inset))
+  ctx.fillRect(x-d/2,y-d/2,d,d);
 }
-function label(p, str, color, yOffset = 0, size = 12) {
-  if (!onscreen(p))
-    return;
-  const [x, y] = position(p);
+function label(p,str,color,yOffset = 0,size = 12) {
+  if (!onscreen(p)) return;
+  const [x,y] = position(p);
   ctx.fillStyle = color;
-  ctx.font = "600 " + size + "px ui-monospace, monospace";
+  ctx.font = "600 "+size+"px ui-monospace,monospace";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(str, x, y + yOffset)
+  ctx.fillText(str,x,y+yOffset);
 }
-function ring(p, color, text) {
-  if (!onscreen(p))
-    return;
-  const [x, y] = position(p), r = scale * .43;
+function ring(p,color,text) {
+  if (!onscreen(p)) return;
+  const [x,y] = position(p), r = Math.max(2,scale*.43);
   ctx.strokeStyle = color;
   ctx.lineWidth = 2;
-  ctx.strokeRect(x - r, y - r, 2 * r, 2 * r);
-  label(p, text, color, 0, Math.max(9, scale * .38));
+  ctx.strokeRect(x-r,y-r,2*r,2*r);
+  if (scale >= 12) label(p,text,color,0,Math.min(24,scale*.38));
 }
-function arrow(p, facing, color, r) {
-  const [x, y] = position(p), [dx, dy] = delta[facing] || [0, 0], tip = r * 1.23, base = r * .55,
-            wing = r * .48;
+function arrow(p,facing,color,r) {
+  const [x,y] = position(p), [dx,dy] = delta[facing] || [0,0];
+  const tip = r*1.36, base = r*.65, wing = r*.48;
   ctx.fillStyle = color;
   ctx.beginPath();
-  ctx.moveTo(x + dx * tip, y + dy * tip);
-  ctx.lineTo(x + dx * base - dy * wing, y + dy * base + dx * wing);
-  ctx.lineTo(x + dx * base + dy * wing, y + dy * base - dx * wing);
+  ctx.moveTo(x+dx*tip,y+dy*tip);
+  ctx.lineTo(x+dx*base-dy*wing,y+dy*base+dx*wing);
+  ctx.lineTo(x+dx*base+dy*wing,y+dy*base-dx*wing);
   ctx.fill();
 }
-function teamColor(id) {
-  let h = 0;
-  for (const c of id || "enemy")
-    h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return "hsl(" + h % 360 + " 76% 70%)"
+function paintCell(context,p,wall) {
+  context.fillStyle = wall ? "#415469" : "#202c3a";
+  context.fillRect(p[0],p[1],1,1);
 }
-function mouse(m, ours) {
-  const p = m.position;
-  if (!onscreen(p))
-    return;
-  const [x, y] = position(p), r = Math.max(2, scale * .37),
-            color = ours ? "#8ae0c3" : teamColor(m.teamId);
-  ctx.fillStyle = "#142126";
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2;
+function rasterFor(m,size) {
+  if (!point(size) || size.some(v => v <= 0 || v > 2048) || typeof document === "undefined") return null;
+  if (m.raster && same(size,m.raster.size)) return m.raster;
+  function surface(id) {
+    const c = el(id);
+    [c.width,c.height] = size;
+    return c.getContext("2d");
+  }
+  const base = surface("terrain"), safe = surface("safeFloor"), sight = surface("sight");
+  for (const {p,wall} of m.grid.values()) paintCell(base,p,wall);
+  safe.fillStyle = "#235a72";
+  for (const p of m.ownSafe.values()) safe.fillRect(p[0],p[1],1,1);
+  const mini = document.createElement("canvas");
+  mini.width = mini.height = el("overview").width;
+  m.raster = {size,base,safe,sight,mini,miniDirty:true};
+  return m.raster;
+}
+function hideSurfaces() {
+  if (typeof document === "undefined") return;
+  for (const id of ["terrain","safeFloor","sight","overview"]) el(id).hidden = true;
+}
+function terrain(m,a) {
+  const raster = rasterFor(m,a.size);
+  if (raster) {
+    // Keep the arena in world coordinates. A camera change just transforms
+    // three existing surfaces instead of scaling a large bitmap every frame.
+    const {base,safe,sight} = raster;
+    if (raster.arena !== a || raster.spawns !== m.spawns) {
+      sight.clearRect(0,0,...raster.size);
+      sight.fillStyle = "#7396ab2b";
+      for (const p of a.cells || []) sight.fillRect(p[0],p[1],1,1);
+      sight.fillStyle = "#72899f";
+      for (const p of a.walls || []) sight.fillRect(p[0],p[1],1,1);
+      sight.fillStyle = "#625d87";
+      for (const p of m.spawns.values()) sight.fillRect(p[0],p[1],1,1);
+      raster.arena = a;
+      raster.spawns = m.spawns;
+      raster.miniDirty = true;
+    }
+    const [ox,oy] = position([-.5,-.5]);
+    const transform = "matrix("+scale+",0,0,"+scale+","+ox+","+oy+")";
+    for (const layer of [base,safe,sight]) {
+      layer.canvas.hidden = layer === safe && !layers.safe;
+      layer.canvas.style.transform = transform;
+    }
+  } else {
+    hideSurfaces();
+    for (const {p,wall} of m.grid.values()) tile(p,wall ? "#415469" : "#202c3a");
+    if (layers.safe) for (const p of m.ownSafe.values()) tile(p,"#235a72");
+    for (const p of a.cells || []) tile(p,"#7396ab2b");
+    for (const p of a.walls || []) tile(p,"#72899f");
+    for (const p of m.spawns.values()) tile(p,"#625d87",.6);
+  }
+  return raster;
+}
+function gridLines() {
+  if (typeof document === "undefined") return;
+  const spacing = scale < 8 ? scale * Math.ceil(24/scale) : scale;
+  const [ox,oy] = position([-.5,-.5]);
+  const grid = el("grid").style;
+  grid.backgroundSize = spacing+"px "+spacing+"px";
+  grid.backgroundPosition = (ox%spacing)+"px "+(oy%spacing)+"px";
+  grid.opacity = scale < 8 ? ".5" : "1";
+}
+function overview(raster,own,c) {
+  if (typeof document === "undefined") return;
+  const map = el("overview");
+  map.hidden = !raster;
+  if (!raster) return;
+  // Do not cover a mouse with the overview when the squad is spread out.
+  const corner = Math.min(138,Math.max(94,(window.innerWidth || 1200)*.08))+30;
+  let left = false, right = false;
+  for (const v of own.values()) {
+    const [px,py] = position(v.position);
+    if (py < -10 || py > corner || px < -10 || px > width+10) continue;
+    if (px < corner+30) left = true;
+    if (px > width-corner-30) right = true;
+  }
+  map.classList.toggle("on-left",right && !left);
+  map.hidden = left && right;
+  if (map.hidden) return;
+  const g = map.getContext("2d"), [w,h] = raster.size, k = (map.width-14)/Math.max(w,h);
+  const x = (map.width-w*k)/2, y = (map.height-h*k)/2;
+  if (raster.miniDirty || raster.miniSafe !== layers.safe) {
+    const mini = raster.mini.getContext("2d");
+    mini.clearRect(0,0,map.width,map.height);
+    mini.drawImage(raster.base.canvas,x,y,w*k,h*k);
+    if (layers.safe) mini.drawImage(raster.safe.canvas,x,y,w*k,h*k);
+    raster.miniDirty = false;
+    raster.miniSafe = layers.safe;
+  }
+  g.clearRect(0,0,map.width,map.height);
+  g.drawImage(raster.mini,0,0);
+  g.strokeStyle = "#36495f"; g.lineWidth = 2;
+  g.strokeRect(x,y,w*k,h*k);
+  if (point(c)) {
+    g.fillStyle = "#ebbbff";
+    g.fillRect(x+c[0]*k-4,y+c[1]*k-4,8,8);
+  }
+  for (const v of own.values()) {
+    g.fillStyle = mouseColor(v.id);
+    g.beginPath();
+    g.arc(x+v.position[0]*k,y+v.position[1]*k,v.id === selectedId ? 7 : 5,0,Math.PI*2);
+    g.fill();
+  }
+  const vw = width/scale*k, vh = height/scale*k;
+  g.strokeStyle = "#e6f6ff";
+  g.strokeRect(x+cx*k-vw/2,y+cy*k-vh/2,vw,vh);
+}
+function drawLoot(m,turn) {
+  for (const {p,marks,t} of m.loot.values()) {
+    if (!onscreen(p)) continue;
+    ctx.globalAlpha = t === turn ? 1 : .62;
+    if (scale < 12) tile(p,marks[0].color,scale*.24);
+    else marks.forEach((v,i) => label(p,v.mark,v.color,(i-(marks.length-1)/2)*scale*.28,
+      Math.max(8,Math.min(18,scale*.42))));
+  }
+  ctx.globalAlpha = 1;
+}
+function drawTraps(a,m,turn) {
+  if (layers.traps) for (const tr of m.traps.values()) {
+    if (!onscreen(tr.p)) continue;
+    const n = Math.max(0,tr.again-turn);
+    if (scale < 14) tile(tr.p,n ? "#bd8772" : "#ff846b",scale*.15);
+    else label(tr.p,(tr.type === "hatch" ? "⊠" : "↯")+(n || "!"),n ? "#d0a58f" : "#ff947b",0,
+        Math.max(9,Math.min(21,scale*.36)));
+  }
+  for (const b of a.traps || []) {
+    let [dx,dy] = delta[b.facing] || [0,0], p = b.position;
+    if (b.type === "ball") for (let step = 0; step < 6; step++) {
+      let q = [p[0]+dx,p[1]+dy];
+      if (m.grid.get(key(q))?.wall) {
+        dx = -dx; dy = -dy;
+        q = [p[0]+dx,p[1]+dy];
+        if (m.grid.get(key(q))?.wall) break;
+      }
+      tile(q,b.active === false ? "#ff947b29" : "#ff947b54",scale*.24);
+      p = q;
+    }
+    if (!onscreen(b.position)) continue;
+    const [x,y] = position(b.position);
+    ctx.fillStyle = b.active === false ? "#d09679" : "#ff725e";
+    ctx.beginPath();
+    ctx.arc(x,y,Math.max(2,scale*.28),0,Math.PI*2);
+    ctx.fill();
+    arrow(b.position,b.facing,"#ffe3d0",scale*.35);
+  }
+}
+function drawPath(action,own) {
+  const start = own.get(action.id)?.position, path = action.path || [];
+  if (!start || !path.length) return;
+  const active = selectedId === action.id, color = mouseColor(action.id);
+  ctx.globalAlpha = selectedId && !active ? .45 : 1;
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
   ctx.beginPath();
-  ctx.arc(x, y, r * .83, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.moveTo(...position(start));
+  for (const p of path) ctx.lineTo(...position(p));
+  if (active) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(7,scale*.32);
+    ctx.globalAlpha = .24;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  } else ctx.setLineDash([Math.max(3,scale*.16),Math.max(3,scale*.13)]);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(active ? 3 : 1.6,scale*(active ? .11 : .07));
   ctx.stroke();
-  arrow(p, m.facing, color, r * 1.1);
-  if (scale >= 16) {
-    const fs = Math.max(8, Math.min(14, scale * .28));
-    label(p, String(m.hp ?? "–"), "#fff", 0, fs);
-    const cargo = "●" + (m.pocket?.coins ?? 0) + (ours ? "" : " CD" + (m.dashCooldown ?? 0));
-    const by = y + scale * .34;
-    ctx.font = "bold " + fs + "px monospace";
-    const tw = ctx.measureText(cargo).width;
-    ctx.fillStyle = "#11191e";
-    ctx.fillRect(x - tw / 2 - 2, by - fs / 2 - 1, tw + 4, fs + 2);
-    label(p, cargo, ours ? "#f6c66e" : color, scale * .34, fs);
+  ctx.setLineDash([]);
+  const end = path[path.length-1];
+  if (active) ring(end,color,"");
+  tile(end,color,scale*.37);
+  ctx.globalAlpha = 1;
+}
+function mouse(v,ours) {
+  const p = v.position;
+  if (!onscreen(p)) return;
+  const [x,y] = position(p), r = Math.max(3,Math.min(24,scale*.34));
+  const color = ours ? mouseColor(v.id) : "#ff7888";
+  if (ours && selectedId === v.id) {
+    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x,y,r+5,0,Math.PI*2); ctx.stroke();
+  }
+  ctx.fillStyle = scale < 20 ? color : "#101924";
+  if (!ours && v.teamId && scale >= 20) {
+    let hash = 0;
+    for (const ch of v.teamId) hash = (hash*31+ch.charCodeAt(0)) >>> 0;
+    ctx.fillStyle = "hsl("+(hash%360)+" 62% 25%)";
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = ours ? 2.5 : 1.8;
+  ctx.beginPath();
+  if (ours) ctx.arc(x,y,r,0,Math.PI*2);
+  else {
+    ctx.moveTo(x,y-r); ctx.lineTo(x+r,y); ctx.lineTo(x,y+r); ctx.lineTo(x-r,y); ctx.closePath();
+  }
+  ctx.fill(); ctx.stroke();
+  if (scale >= 9) arrow(p,v.facing,color,r*1.12);
+  if (layers.labels && scale >= 20) {
+    label(p,String(v.hp ?? "–"),"#fff",0,Math.max(8,Math.min(14,scale*.28)));
+    if (!ours) label(p,"●"+coins(v)+" CD"+(v.dashCooldown || 0),color,r+8,10);
+  }
+}
+// Try several callout positions before letting IDs overlap at a crowded spawn.
+function mouseLabels(own) {
+  const used = [];
+  ctx.font = "600 11px ui-monospace,monospace";
+  ctx.textBaseline = "middle"; ctx.textAlign = "center";
+  for (const v of [...own.values()].sort((a,b) => Number(b.id === selectedId)-Number(a.id === selectedId))) {
+    if (!onscreen(v.position)) continue;
+    const [x,y] = position(v.position), color = mouseColor(v.id);
+    const text = shortId(v.id)+" · "+(scale >= 20 ? "●"+coins(v) : (v.hp ?? "?")+" HP");
+    const half = Math.ceil(ctx.measureText(text).width/2)+5, dy = Math.min(24,scale*.36)+13;
+    for (const [dx,off] of [[0,-dy],[0,dy],[half+dy,0],[-half-dy,0],[0,-dy-20],[0,dy+20]]) {
+      const tx = Math.max(half+2,Math.min(width-half-2,x+dx)), ty = y+off;
+      if (ty < 9 || ty > height-9 || used.some(b => Math.abs(tx-b.x)<half+b.h+2 && Math.abs(ty-b.y)<19)) continue;
+      const coversMouse = [...own.values()].some(o => {
+        const [mx,my] = position(o.position);
+        return Math.abs(mx-tx) < half+6 && Math.abs(my-ty) < dy-2;
+      });
+      if (coversMouse && v.id !== selectedId) continue;
+      ctx.strokeStyle = color; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x+Math.sign(dx)*(dy-13),y+Math.sign(off)*(dy-13));
+      ctx.lineTo(tx,ty); ctx.stroke();
+      ctx.fillStyle = "#070f19f2";
+      ctx.fillRect(tx-half,ty-8,2*half,16);
+      ctx.fillStyle = color;
+      ctx.fillText(text,tx,ty+.5);
+      used.push({x:tx,y:ty,h:half});
+      break;
+    }
   }
 }
 function draw() {
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#10191d";
-  ctx.fillRect(0, 0, width, height);
-  const grid = scale < 10 ? scale * 5 : scale;
-  ctx.beginPath();
-  ctx.strokeStyle = "#1b272c";
-  ctx.lineWidth = 1;
-  const [ox, oy] = position([-.5, -.5]);
-  for (let x = (ox % grid + grid) % grid; x < width; x += grid) {
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, height)
-  }
-  for (let y = (oy % grid + grid) % grid; y < height; y += grid) {
-    ctx.moveTo(0, y);
-    ctx.lineTo(width, y)
-  }
-  ctx.stroke();
-  if (index < 0)
-    return;
+  ctx.clearRect(0,0,width,height);
+  gridLines();
+  if (index < 0 || !memory) { hideSurfaces(); return; }
   const f = frames[index], a = f.arena, m = memory;
-  for (const {p, wall, t} of m.grid.values())
-    tile(p, wall ? (t === f.turn ? "#708997" : "#394950") : (t === f.turn ? "#35494c" : "#243135"), .55);
-  for (const p of m.spawns.values())
-    tile(p, m.grid.get(key(p))?.t === f.turn ? "#625d87" : "#423e61", 1);
-  if (m.estimate?.valid)
-    ring(m.estimate.center, "#eda9ff", "+");
-  for (const p of m.candidates)
-    ring(p, "#eeb5ed", "?");
+  const raster = terrain(m,a), c = arenaCenter(a,m);
+  if (point(c)) ring(c,"#eda9ff","+");
+  for (const p of m.candidates) ring(p,"#eeb5ed","?");
   for (const p of knownExits(m)) {
-    if (m.evacuationCells.has(key(p)))
-      tile(p, "#80c849", 1);
-    ring(p, "#b5ff64", "◎");
+    if (m.evacuationCells.has(key(p))) tile(p,"#80c849",1);
+    ring(p,"#b5ff64","◎");
   }
-  for (const {p, marks, t} of m.loot.values()) {
-    if (!onscreen(p))
-      continue;
-    ctx.globalAlpha = t === f.turn ? 1 : .58;
-    marks.forEach(
-        (v, i) => label(
-            p, v.mark, v.color, (i - (marks.length - 1) / 2) * scale * .25,
-            Math.max(8, Math.min(18, scale * .42))));
+  if (layers.loot) drawLoot(m,f.turn);
+  drawTraps(a,m,f.turn);
+  const own = new Map(living(a).map(v => [v.id,v]));
+  if (layers.paths) {
+    for (const action of f.paths) if (action.id !== selectedId) drawPath(action,own);
+    const selected = f.paths.find(v => v.id === selectedId);
+    if (selected) drawPath(selected,own);
   }
-  ctx.globalAlpha = 1;
-  for (const tr of m.traps.values()) {
-    const n = Math.max(0, tr.again - f.turn);
-    label(
-        tr.p, (tr.type === "hatch" ? "⊠" : "↯") + (n || "!"), n ? "#d0a58f" : "#ff947b", 0,
-        Math.max(9, scale * .36));
-  }
-  for (const b of a.traps || []) {
-    let [dx, dy] = delta[b.facing] || [0, 0], p = b.position;
-    if (b.active !== false && b.type === "ball")
-      for (let step = 0; step < 6; step++) {
-        let q = [p[0] + dx, p[1] + dy];
-        if (m.grid.get(key(q))?.wall) {
-          dx = -dx;
-          dy = -dy;
-          q = [p[0] + dx, p[1] + dy];
-          if (m.grid.get(key(q))?.wall)
-            break
-        }
-        tile(q, "#ff947b40", scale * .24);
-        p = q
-      }
-    if (!onscreen(b.position))
-      continue;
-    const [x, y] = position(b.position);
-    ctx.fillStyle = b.active !== false ? "#e38372" : "#879693";
-    ctx.beginPath();
-    ctx.arc(x, y, Math.max(2, scale * .28), 0, Math.PI * 2);
-    ctx.fill();
-    arrow(b.position, b.facing, "#ffe3d0", scale * .35);
-  }
-  const own = new Map((a.mice || []).map(v => [v.id, v]));
-  for (const action of f.paths) {
-    const start = own.get(action.id)?.position, path = action.path || [];
-    if (!start || !path.length)
-      continue;
-    ctx.strokeStyle = "#97edd0";
-    ctx.lineWidth = Math.max(1, scale * .068);
-    ctx.setLineDash([scale * .14, scale * .10]);
-    ctx.beginPath();
-    ctx.moveTo(...position(start));
-    for (const p of path)
-      ctx.lineTo(...position(p));
-    ctx.stroke();
-    ctx.setLineDash([]);
-    const end = path[path.length - 1];
-    tile(end, "#b9f5df", scale * .4);
-  }
-  for (const e of a.enemy || [])
-    mouse(e, false);
-  for (const v of own.values())
-    mouse(v, true);
+  for (const e of a.enemy || []) mouse(e,false);
+  for (const v of own.values()) mouse(v,true);
+  if (layers.labels) mouseLabels(own);
+  if (marker) ring(marker,"#fff","⌖");
+  overview(raster,own,c);
 }
+
 function resize() {
   const b = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
-  width = b.width;
-  height = b.height;
-  canvas.width = Math.round(width * dpr);
-  canvas.height = Math.round(height * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  draw()
+  width = b.width; height = b.height;
+  canvas.width = Math.round(width*dpr);
+  canvas.height = Math.round(height*dpr);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  if (el("lvAutoCenter").checked) center();
+  invalidate();
 }
-function center() {
-  const a = frames[index]?.arena;
-  if (!a)
-    return;
-  const group = (a.mice || []).map(m => m.position);
-  if (!group.length) {
-    const exits = knownExits(memory);
-    group.push(...(exits.length ? exits : (a.cells || []).slice(0, 1)));
+let animation = null, paintPending = false;
+function invalidate() {
+  if (paintPending) return;
+  paintPending = true;
+  requestAnimationFrame(paint);
+}
+function paint(now) {
+  paintPending = false;
+  if (animation) {
+    const a = animation, t = Math.max(0,Math.min(1,(now-a.start)/a.duration));
+    const k = 1-(1-t)**3;
+    cx = a.x+(a.to[0]-a.x)*k;
+    cy = a.y+(a.to[1]-a.y)*k;
+    scale = a.from+(a.zoom-a.from)*k;
+    if (t < 1) invalidate();
+    else animation = null;
   }
-  if (group.length) {
-    const xs = group.map(p => p[0]), ys = group.map(p => p[1]);
-    cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-    cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-    scale = Math.max(
-        3,
-        Math.min(
-            34, width / (Math.max(...xs) - Math.min(...xs) + 5),
-            height / (Math.max(...ys) - Math.min(...ys) + 5)))
-  }
-  el("zoom").textContent = Math.round(scale / 34 * 100) + "%";
+  const zoom = Math.round(scale/34*100)+"%";
+  if (el("zoom").textContent !== zoom) el("zoom").textContent = zoom;
   draw();
 }
+function flyTo(p,zoom = scale,animate = true) {
+  if (!point(p)) return;
+  animation = null;
+  if (animate && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    animation = {x:cx,y:cy,from:scale,to:p,zoom,start:performance.now(),duration:timer ? 100 : 240};
+  } else {
+    [cx,cy] = p;
+    scale = zoom;
+  }
+  invalidate();
+}
+function center(animate = false) {
+  const a = frames[index]?.arena;
+  if (!a) return;
+  const group = living(a).map(v => v.position);
+  if (!group.length) {
+    const exits = knownExits(memory);
+    group.push(...(exits.length ? exits : (a.cells || []).slice(0,1)));
+  }
+  if (!group.length) return;
+  const xs = group.map(p => p[0]), ys = group.map(p => p[1]);
+  const maxX = Math.max(...xs), minX = Math.min(...xs), maxY = Math.max(...ys), minY = Math.min(...ys);
+  const zoom = Math.max(.25,Math.min(34,(width-75)/(maxX-minX+4),(height-103)/(maxY-minY+4)));
+  flyTo([(minX+maxX)/2,(minY+maxY)/2],zoom,animate);
+}
+function freeCamera() {
+  animation = null;
+  el("lvAutoCenter").checked = false;
+  if (followMode) {
+    followMode = "";
+    selectionUI();
+  }
+}
+function cameraForFrame(f,initial = false) {
+  const mice = orderedMice(f);
+  let mouse = mice.find(v => v.id === selectedId);
+  if (!mouse) {
+    selectedId = null;
+    if (followMode === "mouse") followMode = "best";
+  }
+  if (followMode === "best") {
+    mouse = mice[0];
+    selectedId = mouse?.id || null;
+  }
+  if (followMode && mouse) flyTo(mouse.position,initial ? 30 : scale,!initial);
+  else if (initial || el("lvAutoCenter").checked) center(!initial);
+}
+function selectMouse(id,track) {
+  const v = frames[index]?.arena.mice?.find(v => v.id === id);
+  if (!v) return;
+  const stop = track && followMode === "mouse" && selectedId === id;
+  freeCamera();
+  marker = null;
+  selectedId = id;
+  followMode = track && !stop ? "mouse" : "";
+  selectionUI();
+  if (!stop) flyTo(v.position,Math.max(26,scale));
+  invalidate();
+}
+function focusPoint(p) {
+  freeCamera();
+  selectedId = null;
+  marker = p;
+  selectionUI();
+  flyTo(p,Math.max(24,scale));
+}
+
 function controls() {
   const loaded = index >= 0;
   el("prev").disabled = !loaded || index === 0;
-  el("next").disabled = !loaded || index === frames.length - 1;
+  el("next").disabled = !loaded || index === frames.length-1;
   el("play").disabled = frames.length < 2;
   el("center").disabled = !loaded;
   el("speed").disabled = !loaded;
   el("slider").disabled = frames.length < 2;
-  el("slider").max = Math.max(0, frames.length - 1);
-  el("slider").value = Math.max(0, index);
-  el("turnLabel").value = loaded ? (index + 1) + " / " + frames.length : "— / —";
-  el("play").textContent = timer === null ? "Play" : "Pause";
+  el("slider").max = Math.max(0,frames.length-1);
+  el("slider").value = Math.max(0,index);
+  el("turnLabel").value = loaded ? (index+1)+" / "+frames.length : "— / —";
+  el("play").textContent = timer === null ? "▶" : "Ⅱ";
+  el("play").setAttribute("aria-label",timer === null ? "Воспроизвести" : "Пауза");
 }
-function show(i) {
-  i = Math.min(frames.length - 1, Math.max(0, i));
-  if (i < 0)
-    return;
-  let start = index + 1;
-  if (i < index || !memory) {
-    start = 0;
-    priorRound = null;
-    memory = blank()
+// Sparse snapshots bound rewind cost. Map values are immutable between frames;
+// raster buffers are disposable and never retained by the snapshots.
+const checkpoints = new Map(), interval = 75;
+function snapshot(m) {
+  const copy = {...m,raster:null,loss:{...m.loss},feed:m.feed.slice(),arenaTimes:m.arenaTimes.slice(),rtts:m.rtts.slice()};
+  for (const k of ["grid","loot","traps","ownSafe","caution","spawns","evacuationCells","colors"]) copy[k] = new Map(m[k]);
+  copy.seenLogs = new Set(m.seenLogs);
+  copy.keys = new Set(m.keys);
+  return copy;
+}
+function clearCheckpoints(from) {
+  for (const k of checkpoints.keys()) if (k >= from) checkpoints.delete(k);
+}
+function show(i,rebuild = false) {
+  i = Math.min(frames.length-1,Math.max(0,i));
+  if (i < 0) return;
+  const initial = index < 0 || frames[index]?.id !== frames[i].id;
+  if (initial) {
+    selectedId = marker = null;
+    if (followMode === "mouse") followMode = "best";
+    el("squad").scrollTop = el("events").scrollTop = 0;
   }
-  for (let j = start; j <= i; j++)
+  let start = index+1;
+  if (i < index || !memory || rebuild) {
+    start = 0;
+    priorRound = memory = null;
+  }
+  const at = Math.floor((i+1)/interval)*interval-1;
+  if (at >= start && checkpoints.has(at)) {
+    start = at+1;
+    memory = snapshot(checkpoints.get(at));
+    priorRound = frames[at].id;
+  }
+  for (let j = start; j <= i; j++) {
     accumulate(frames[j]);
+    if ((j+1)%interval === 0) checkpoints.set(j,snapshot(memory));
+  }
   index = i;
+  cameraForFrame(frames[i],initial);
   sidebar(frames[i]);
   controls();
-  draw();
+  invalidate();
 }
 function pause() {
-  if (timer !== null)
-    clearTimeout(timer);
+  if (timer !== null) clearTimeout(timer);
   timer = null;
-  controls()
+  controls();
 }
 function schedule() {
-  if (index >= frames.length - 1) {
+  if (index >= frames.length-1) {
     pause();
-    return
+    return;
   }
-  const delay = frames[index + 1].ts - frames[index].ts;
+  const delay = frames[index+1].ts-frames[index].ts;
   timer = setTimeout(() => {
-    show(index + 1);
-    schedule()
-  }, Math.max(100, Math.min(3000, delay || 1500)) / Number(el("speed").value));
+    show(index+1);
+    schedule();
+  },Math.max(100,Math.min(3000,delay || 1500))/Number(el("speed").value));
   controls();
 }
 function toggle() {
-  if (timer !== null) {
-    pause();
-    return
+  if (timer !== null) { pause(); return; }
+  if (frames.length < 2) return;
+  onInspect();
+  if (index === frames.length-1) show(0);
+  schedule();
+}
+function seek(i) {
+  onInspect();
+  pause();
+  show(i);
+}
+function resetView(next,name) {
+  pause();
+  frames = next;
+  index = -1;
+  memory = priorRound = marker = selectedId = animation = null;
+  clearCheckpoints(0);
+  el("empty").hidden = next.length > 0;
+  el("overview").hidden = true;
+  el("coord").textContent = "";
+  el("filename").classList.remove("issue");
+  el("filename").textContent = name;
+  if (!next.length) {
+    sidebar(null);
+    controls();
+    invalidate();
   }
-  if (frames.length < 2)
-    return;
-  if (index === frames.length - 1)
-    show(0);
-  schedule()
 }
 async function loadFile(file) {
-  if (!file)
-    return;
+  if (!file) return;
+  onLocalFile();
   const seq = ++loading;
   pause();
   try {
     const next = readFrames(await file.text());
-    if (seq !== loading)
-      return;
-    frames = next;
-    index = -1;
-    memory = null;
-    priorRound = null;
-    el("empty").hidden = true;
-    el("filename").classList.remove("issue");
-    el("filename").textContent = file.name;
+    if (seq !== loading) return;
+    liveSummary = null;
+    resetView(next,file.name);
     show(0);
-    center()
   } catch (e) {
-    if (seq !== loading)
-      return;
+    if (seq !== loading) return;
     el("filename").classList.add("issue");
-    el("filename").textContent = e.message
+    el("filename").textContent = e.message;
   }
 }
 el("file").onchange = e => {
   loadFile(e.target.files[0]);
-  e.target.value = ""
+  e.target.value = "";
 };
-for (const name of ["dragenter", "dragover"])
-  document.addEventListener(name, e => {
-    e.preventDefault();
-    el("stage").classList.add("drag")
-  });
-document.addEventListener("dragleave", e => {
-  if (!e.relatedTarget)
-    el("stage").classList.remove("drag")
+for (const name of ["dragenter","dragover"]) document.addEventListener(name,e => {
+  e.preventDefault();
+  el("stage").classList.add("drag");
 });
-document.addEventListener("drop", e => {
+document.addEventListener("dragleave",e => {
+  if (!e.relatedTarget) el("stage").classList.remove("drag");
+});
+document.addEventListener("drop",e => {
   e.preventDefault();
   el("stage").classList.remove("drag");
-  loadFile(e.dataTransfer.files[0])
+  loadFile(e.dataTransfer.files[0]);
 });
-el("prev").onclick = () => {
-  pause();
-  show(index - 1)
-};
-el("next").onclick = () => {
-  pause();
-  show(index + 1)
-};
+el("prev").onclick = () => seek(index-1);
+el("next").onclick = () => seek(index+1);
 el("play").onclick = toggle;
-el("slider").oninput = e => {
-  pause();
-  show(Number(e.target.value))
-};
+el("slider").oninput = e => seek(Number(e.target.value));
 el("speed").onchange = () => {
   if (timer !== null) {
     clearTimeout(timer);
-    schedule()
+    schedule();
   }
 };
-el("center").onclick = center;
-canvas.addEventListener("wheel", e => {
+el("center").onclick = () => {
+  freeCamera();
+  marker = selectedId = null;
+  selectionUI();
+  center(true);
+};
+el("lvAutoCenter").onchange = e => {
+  if (e.target.checked) {
+    followMode = "";
+    marker = selectedId = null;
+    selectionUI();
+    center(true);
+  }
+};
+el("sort").onchange = () => {
+  const f = frames[index];
+  if (!f) return;
+  cameraForFrame(f);
+  squad(f);
+  invalidate();
+};
+el("best").onclick = () => {
+  const active = followMode === "best";
+  freeCamera();
+  if (active) return;
+  marker = null;
+  followMode = "best";
+  const v = orderedMice(frames[index])[0];
+  selectedId = v?.id || null;
+  selectionUI();
+  if (v) flyTo(v.position,Math.max(26,scale));
+};
+el("squad").onclick = e => {
+  const card = e.target.closest(".card");
+  if (card) selectMouse(card.dataset.id,!!e.target.closest(".follow"));
+};
+el("squad").onkeydown = e => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches(".card")) {
+    e.preventDefault();
+    selectMouse(e.target.dataset.id,false);
+  }
+};
+el("events").onclick = e => {
+  const {point,frame} = e.target.dataset;
+  if (point) focusPoint(point.split(",").map(Number));
+  if (frame != null) seek(Number(frame));
+};
+for (const input of document.querySelectorAll("[data-layer]")) {
+  input.onchange = () => { layers[input.dataset.layer] = input.checked; invalidate(); };
+  layers[input.dataset.layer] = input.checked;
+}
+el("overview").onclick = e => {
+  const map = e.currentTarget, size = memory?.raster?.size;
+  if (!size) return;
+  const k = (map.width-14)/Math.max(...size);
+  const p = [e.offsetX/map.clientWidth,e.offsetY/map.clientHeight].map((x,i) =>
+    Math.round(size[i]/2+(x-.5)*map.width/k));
+  if (p.every((v,i) => v >= 0 && v < size[i])) {
+    freeCamera();
+    marker = null;
+    flyTo(p);
+  }
+};
+function zoomBy(factor,dx = 0,dy = 0) {
+  animation = null;
+  const old = scale;
+  scale = Math.max(.25,Math.min(100,scale*factor));
+  cx += dx/old-dx/scale;
+  cy += dy/old-dy/scale;
+  el("lvAutoCenter").checked = false;
+  invalidate();
+}
+el("minus").onclick = () => zoomBy(1/1.4);
+el("plus").onclick = () => zoomBy(1.4);
+canvas.addEventListener("wheel",e => {
   e.preventDefault();
-  const b = canvas.getBoundingClientRect(), dx = e.clientX - b.left - width / 2,
-        dy = e.clientY - b.top - height / 2, old = scale;
-  scale = Math.max(3, Math.min(100, scale * Math.exp(-.0015 * e.deltaY)));
-  cx += dx / old - dx / scale;
-  cy += dy / old - dy / scale;
-  el("zoom").textContent = Math.round(scale / 34 * 100) + "%";
-  draw()
-}, {passive: false});
+  const b = canvas.getBoundingClientRect();
+  zoomBy(Math.exp(-.0015*e.deltaY),e.clientX-b.left-width/2,e.clientY-b.top-height/2);
+},{passive:false});
 canvas.onpointerdown = e => {
-  grab = [e.clientX, e.clientY];
-  canvas.setPointerCapture(e.pointerId)
+  grab = [e.clientX,e.clientY];
+  canvas.setPointerCapture(e.pointerId);
 };
-canvas.onpointerup = canvas.onpointercancel = () => {
-  grab = null
-};
+canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = () => { grab = null; };
 canvas.onpointermove = e => {
   const b = canvas.getBoundingClientRect();
   if (grab) {
-    cx -= (e.clientX - grab[0]) / scale;
-    cy -= (e.clientY - grab[1]) / scale;
-    grab = [e.clientX, e.clientY];
-    draw()
+    freeCamera();
+    cx -= (e.clientX-grab[0])/scale;
+    cy -= (e.clientY-grab[1])/scale;
+    grab = [e.clientX,e.clientY];
+    invalidate();
   }
-  el("coord").textContent = index < 0 ?
-      "" :
-      "x " + Math.round(cx + (e.clientX - b.left - width / 2) / scale) + "   y " +
-          Math.round(cy + (e.clientY - b.top - height / 2) / scale)
+  el("coord").textContent = index < 0 ? "" :
+      "x "+Math.round(cx+(e.clientX-b.left-width/2)/scale)+"   y "+Math.round(cy+(e.clientY-b.top-height/2)/scale);
 };
 canvas.onkeydown = e => {
-  if (e.key === " ") {
-    e.preventDefault();
-    toggle()
-  }
-  if (e.key === "ArrowLeft") {
-    pause();
-    show(index - 1)
-  }
-  if (e.key === "ArrowRight") {
-    pause();
-    show(index + 1)
-  }
+  if (e.key === " ") { e.preventDefault(); toggle(); }
+  if (e.key === "ArrowLeft") seek(index-1);
+  if (e.key === "ArrowRight") seek(index+1);
 };
 sidebar(null);
 controls();
 new ResizeObserver(resize).observe(canvas);
 resize();
-
 </script>
-  </head>
+</body>
 </html>
