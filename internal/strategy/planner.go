@@ -12,17 +12,22 @@ import (
 )
 
 type Planner struct {
-	routes map[string]*routeState
-	round  string
-	trip   int
-	nav    FlatNav
-	local  []localSearch
-	bypass localSearch
-	macro  [2]macroSearch
-	bank   bankNavigation
+	relay      relayPlan
+	solo       soloSurvey
+	combatMode string
+	routes     map[string]*routeState
+	round      string
+	trip       int
+	nav        FlatNav
+	local      []localSearch
+	bypass     localSearch
+	macro      [2]macroSearch
+	bank       bankNavigation
 }
 
 type job struct {
+	fastRim          bool
+	relay            bool
 	route            *routeState
 	mouse            game.Mouse
 	search           *localSearch
@@ -90,9 +95,38 @@ func arenaOrder(d game.TickDecision, mice []game.Mouse) game.TickDecision {
 	return d
 }
 
+// Only an exhausted global wave can prove that every survivor is cut off.
+// Reuse the uninterrupted route history instead of flooding the pocket again.
+func (d *dispatch) isolatedBySweep() bool {
+	w, n, cmd := d.w, d.nav, d.w.LastAccepted
+	if len(n.shortSweeps) == 0 || !n.exhausted || w.RoundEndAt.IsZero() || w.TurnDuration <= 0 || w.TurnsRemaining() < 145 ||
+		cmd.RoundID != w.RoundID || cmd.TurnNo != w.TurnNo-1 || cmd.Recall {
+		return false
+	}
+	for i := range d.jobs {
+		j := &d.jobs[i]
+		r, pos := j.route, n.index(j.mouse.Position)
+		if j.spawn || !n.passable(pos) || n.cellKind[pos] != game.Floor || n.distance(pos) != unreachable ||
+			w.TurnNo-r.progressTurn < soloWindow || !slices.ContainsFunc(cmd.Mice, func(a game.MouseAction) bool { return a.ID == j.mouse.ID }) {
+			return false
+		}
+		for age := range r.recentEnds {
+			turn := w.TurnNo - age
+			v := r.recentEnds[turn%len(r.recentEnds)]
+			if !v.observed || v.turn != turn || v.discoveries != r.discoveries {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) game.TickDecision {
 	started := time.Now()
 	cfg = phaseConfig(w, cfg)
+	if cfg.CombatMode == "" {
+		cfg.CombatMode = game.CombatOff
+	}
 	// A fresh squad respawns at the same doorway with the earlier survey
 	// intact. After a fruitless expedition, let the local field lead one
 	// expedition through that accumulated floor before trying macro again.
@@ -101,6 +135,22 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 	}
 	d := dispatch{w: w, cfg: cfg, nav: &p.nav, bypass: &p.bypass, ends: make(map[game.Point]string), targets: make(map[game.Point]bool),
 		result: game.TickDecision{Command: game.Command{RoundID: w.RoundID, TurnNo: w.TurnNo, Mice: []game.MouseAction{}}, Goals: make(map[string]game.Goal)}}
+	if p.combatMode != "" && p.combatMode != cfg.CombatMode {
+		// A hunter's patrol history must never guide a courier after reload.
+		for _, r := range p.routes {
+			r.patrol = patrolState{direction: r.patrol.direction}
+			r.macroPath = nil
+			r.endEscape()
+		}
+		p.macro = [2]macroSearch{}
+	}
+	p.combatMode = cfg.CombatMode
+	if !cfg.EnableStuckSoloRecall || w.RoundID != p.round || w.Expedition.Number != p.trip || len(w.Mice) == 0 || len(w.Confirmed) > 0 {
+		p.solo = soloSurvey{}
+	}
+	if cfg.EnableRelay || p.relay.candidates != nil {
+		p.prepareRelay(w, cfg)
+	}
 	p.syncRoutes(w)
 	d.routes = p.routes
 	if len(w.Mice) == 0 {
@@ -126,8 +176,17 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 	if ctx.Err() != nil {
 		return arenaOrder(fallback, w.Mice)
 	}
+	if cfg.EnableStuckSoloRecall && len(w.Confirmed) == 0 {
+		center, _ := navigationArea(w, cfg)
+		p.solo.observe(w, &p.nav, center)
+	}
 	p.nav.sync(w, cfg)
-	p.nav.wave(ctx, w)
+	hunter := cfg.CombatMode == game.CombatRingHunter
+	if !hunter || slices.ContainsFunc(mice, func(m game.Mouse) bool {
+		return w.MouseSpawn[m.ID] == game.SpawnInside || w.Grid[m.Position].Kind == game.Spawn
+	}) {
+		p.nav.wave(ctx, w)
+	}
 	if ctx.Err() != nil {
 		return arenaOrder(fallback, w.Mice)
 	}
@@ -141,10 +200,22 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 		if m.HP <= 0 {
 			continue
 		}
+		if p.routes[m.ID].patrol.direction == 0 {
+			dir := 1
+			if len(d.jobs) >= 4 {
+				dir = -1
+			}
+			p.routes[m.ID].patrol.direction = dir
+		}
 		cargo += m.Pocket.Coins
 		state := w.MouseSpawn[m.ID]
 		j := job{route: p.routes[m.ID], mouse: m, search: &p.local[i], spawn: m.ImmunityTurns == 0 &&
 			(state == game.SpawnInside || state == game.SpawnUnknown && w.Grid[m.Position].Kind == game.Spawn)}
+		if hunter {
+			d.prepareHunter(&j, len(fallback.Mice[len(d.jobs)].Path) > 0)
+			d.jobs = append(d.jobs, j)
+			continue
+		}
 		if r := j.route; r.hasEscapeGoal {
 			id := p.nav.index(r.escapeGoal)
 			if !p.nav.passable(id) {
@@ -207,7 +278,20 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 	}
 	e, k := w.Expedition, len(d.jobs)
 	d.matchNearby(true)
+	if hunter {
+		d.hunt()
+		if ctx.Err() != nil {
+			return arenaOrder(fallback, w.Mice)
+		}
+		return arenaOrder(d.result, w.Mice)
+	}
 	d.matchNearby(false)
+	if cfg.EnableRelay && len(w.Confirmed) == 0 {
+		d.assignRelay(&p.relay)
+	}
+	if cfg.EnableFastRimExit {
+		d.assignRimExit()
+	}
 	if cfg.EnableMacroNav && len(w.Confirmed) == 0 {
 		d.allocateLoot(true)
 		d.assignMacro(&p.macro, started, ctx)
@@ -225,7 +309,8 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 		e.Rate*float64(longest) > float64(15*cargo+k)+0.005*float64(e.Score*k)
 	trip1 := cfg.EnableTrip1PostExitRecall && len(w.Confirmed) > 0 && e.Completed == 0 && cargo == 0 && longest > 15 && w.TurnsRemaining() >= 145 && !w.RoundEndAt.IsZero()
 	solo := cfg.EnablePreExitSoloRecall && len(w.Confirmed) == 0 && k == 1 && d.soloRecall(&d.jobs[0])
-	if !defending && cfg.EnableRecall && k > 0 && k <= 2 && k < cfg.RecallThreshold && (oldRecall || trip1 || solo) {
+	stuck := cfg.EnableStuckSoloRecall && p.solo.stalled && k == 1 && d.stuckSoloRecall(&d.jobs[0])
+	if !defending && cfg.EnableRecall && k > 0 && k <= 2 && k < cfg.RecallThreshold && (oldRecall || trip1 || solo || stuck || cfg.EnablePelotonFix && d.isolatedBySweep()) {
 		d.result.Recall = true
 		for _, j := range d.jobs {
 			d.result.Goals[j.mouse.ID] = game.Goal{Mode: "recall", Target: j.mouse.Position}
@@ -250,6 +335,9 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 		}
 	}
 	d.allocateLoot(false)
+	if cfg.EnablePelotonFix && len(w.Confirmed) == 0 {
+		d.assignPeloton()
+	}
 	if cfg.EnableDualScout && d.hasMacroLeader() {
 		d.followClearedSteps()
 	}
@@ -265,6 +353,9 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 	}
 	if ctx.Err() != nil {
 		return arenaOrder(fallback, w.Mice)
+	}
+	if cfg.CombatMode == game.CombatHybrid && len(w.Enemy) > 0 {
+		d.focusFire()
 	}
 	return arenaOrder(d.result, w.Mice)
 }
@@ -542,7 +633,7 @@ func (d *dispatch) allocateLoot(criticalOnly bool) {
 		j := &d.jobs[i]
 		stocked := j.returning && (j.mouse.Pocket.Cheese >= 2 || j.mouse.Equipment.Cap > 0)
 		capacity := 5 + 2*min(1, j.mouse.Equipment.Belt)
-		if j.mode != "" || j.spawn || !criticalOnly && j.macroScout || stocked && (!d.cfg.EnableBankNow || j.mouse.Pocket.Coins >= capacity) {
+		if j.mode != "" || j.fastRim || j.spawn || !criticalOnly && j.macroScout || stocked && (!d.cfg.EnableBankNow || j.mouse.Pocket.Coins >= capacity) {
 			continue
 		}
 		r := j.route
@@ -633,7 +724,7 @@ func (d *dispatch) allocateLoot(criticalOnly bool) {
 					price = 1 + max(0, detour)/float64(max(1, j.mouse.Speed)) + float64(steps)/float64(max(1, 2*j.mouse.Speed))
 				}
 				if !scout(j.mouse) && d.cfg.UnwalkedPenalty > 0 && !provision {
-					price += 0.5 * float64(j.search.trailCost[j.search.slot(p)]) / float64(d.cfg.UnwalkedPenalty)
+					price += 0.5 * float64(j.search.trailCost[j.search.slot(p)]) / float64(d.trailPenalty(j.mouse))
 				}
 				claims = append(claims, lootClaim{urgency, i, steps, p, value / price})
 			}
@@ -966,7 +1057,7 @@ func (d *dispatch) move(index int) {
 	if j.action.Heal == 0 && j.action.Facing == "" && m.Speed > 0 {
 		if j.spawn {
 			j.action.Path = d.leaveSpawn(j)
-		} else {
+		} else if j.mode != "peloton" {
 			if j.mode == "" {
 				d.destination(j)
 			}
@@ -985,9 +1076,12 @@ func (d *dispatch) move(index int) {
 	if j.macroScout && j.mode == "macro scout" && len(j.action.Path) > 0 {
 		j.action.Path = d.finishNarrowFrontier(j, j.action.Path)
 	}
-	if pickup && len(j.action.Path) > 0 && !j.spawn && j.mode != "escape" &&
+	if (pickup || j.fastRim) && j.mode != "peloton" && !j.relay && len(j.action.Path) > 0 && !j.spawn && j.mode != "escape" &&
 		!d.bankLanding(m, j.action.Path[len(j.action.Path)-1]) {
 		j.action.Path = d.pickupOnPath(j)
+	}
+	if j.relay && slices.ContainsFunc(j.action.TravelPath(), func(q game.Point) bool { return relayObstacle(d.w, q) }) {
+		j.action.Path = nil
 	}
 	if d.ends[j.target] == m.ID {
 		delete(d.ends, j.target)
@@ -997,16 +1091,13 @@ func (d *dispatch) move(index int) {
 		j.mode, j.target = "wait", m.Position
 	}
 	if index == 0 {
-		d.leader = j.action.Path
+		d.leader = j.action.TravelPath()
 	}
-	end := m.Position
-	if len(j.action.Path) > 0 {
-		end = j.action.Path[len(j.action.Path)-1]
-	}
+	end := j.action.Landing(m.Position)
 	if j.macroScout {
 		j.route.macroExpected, j.route.macroIssued = end, d.w.TurnNo
 	}
-	d.reserveSoft(m.Position, j.action.Path)
+	d.reserveSoft(m.Position, j.action.TravelPath())
 	if j.mode == "loot" && d.w.Loot[j.target].Bag {
 		j.route.bagTarget = j.target
 		j.route.bagTurn = d.w.TurnNo
@@ -1096,6 +1187,9 @@ func (d *dispatch) pickupOnPath(j *job) []game.Point {
 		roomsLeft := banking && j.returning && m.Pocket.Coins < capacity && m.HP > 50 && (l.Coins > 0 || l.Belt > 0 && m.Equipment.Belt == 0) &&
 			end.Dist(d.w.Confirmed[0]) > 2*m.Speed && d.w.TurnsRemaining() > 3*m.Speed && topology <= 2
 		if banking && radial(q, d.nav.center)+1 >= radial(m.Position, d.nav.center) && !needsSupplies(m) {
+			continue
+		}
+		if j.fastRim && (!direct || combatLoot(m, l) == 0) {
 			continue
 		}
 		if score <= best || !direct && (deviation > 2 || j.returning && !roomsLeft) || d.riskyBag(m, q, !direct) {

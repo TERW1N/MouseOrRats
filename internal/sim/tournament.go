@@ -15,16 +15,18 @@ import (
 	"time"
 
 	"datsescape/internal/game"
+	"datsescape/internal/strategy"
 )
 
 const (
-	ProfileFinals7   = "live-finals-7x7"
-	ProfileFinals7S8 = "live-finals-7x7-s8"
+	ProfileFinals7    = "live-finals-7x7"
+	ProfileFinals7S8  = "live-finals-7x7-s8"
+	ProfileFinalsReal = "live-finals-real"
 )
 
 // IsSquad7 selects the seven-mouse format independently of map and lobby size.
 func IsSquad7(profile string) bool {
-	return profile == ProfileFinals7 || profile == ProfileFinals7S8
+	return profile == ProfileFinals7 || profile == ProfileFinals7S8 || profile == ProfileFinalsReal
 }
 
 func IsFinals(profile string) bool {
@@ -60,7 +62,7 @@ func ProfileDefaults(profile string) Options {
 	if IsSquad7(profile) {
 		o.Rules.SpawnImmunity = 7
 	}
-	if profile == ProfileFinals7S8 {
+	if profile == ProfileFinals7S8 || profile == ProfileFinalsReal {
 		o.Rules.BaseSpeed, o.Rules.BaseDash = 8, 11
 	}
 	if profile == "live-hard" || IsFinals(profile) {
@@ -68,6 +70,10 @@ func ProfileDefaults(profile string) Options {
 		o.Rules.BallDisarmTurns = 0
 		o.Densities.Cheese, o.Densities.Coin = 0.0065, 0.005
 		o.Densities.Hatch, o.Densities.Teleport = 0.013, 0.005
+	}
+	if profile == ProfileFinalsReal {
+		o.Teams, o.Rounds, o.Workers = 200, 1, 2
+		o.Densities = realDensities
 	}
 	return o
 }
@@ -89,7 +95,7 @@ func (o Options) validate(botCount int) error {
 		return fmt.Errorf("mirrors require a finals profile and must fit the %d opponent slots", o.Teams-botCount)
 	}
 	if im := o.Rules.SpawnImmunity; im != 0 && (!IsSquad7(o.Profile) || im != 7 && im != 8) {
-		return fmt.Errorf("spawn-immunity must be 7 or 8 and requires %s or %s", ProfileFinals7, ProfileFinals7S8)
+		return fmt.Errorf("spawn-immunity must be 7 or 8 and requires %s, %s or %s", ProfileFinals7, ProfileFinals7S8, ProfileFinalsReal)
 	}
 	if o.Rules.BallDisarmTurns < 0 {
 		return fmt.Errorf("ball disarm turns must be nonnegative")
@@ -103,7 +109,11 @@ func (o Options) validate(botCount int) error {
 	if r.Hatch+r.Teleport > 1 {
 		return fmt.Errorf("total stationary trap density exceeds 1")
 	}
-	if float64(max(4, 2*o.Teams)) > 2*math.Pi*float64(o.Diameter/2-5)/10 {
+	if o.Profile == ProfileFinalsReal {
+		if o.Teams > 345 || o.Teams > realRoomCount(o.Diameter/2) {
+			return fmt.Errorf("%s supports up to %d teams at diameter %d", o.Profile, min(345, realRoomCount(o.Diameter/2)), o.Diameter)
+		}
+	} else if float64(max(4, 2*o.Teams)) > 2*math.Pi*float64(o.Diameter/2-5)/10 {
 		return fmt.Errorf("too many teams for this perimeter")
 	}
 	return nil
@@ -130,8 +140,17 @@ func profileTeamNames(o Options, ours int) []string {
 			names[ours+i] = fmt.Sprintf("mirror-%d", i)
 		}
 		first := ours + o.FinalsMirrors
-		for i := range names[first:] {
-			names[first+i] = fmt.Sprintf("%s-%d", finalsRoles[i%len(finalsRoles)], i/len(finalsRoles))
+		if o.Profile == ProfileFinalsReal {
+			var counts [len(realRoles)]int
+			for i := range names[first:] {
+				kind := realMix[i%len(realMix)]
+				names[first+i] = fmt.Sprintf("%s-%d", realRoles[kind], counts[kind])
+				counts[kind]++
+			}
+		} else {
+			for i := range names[first:] {
+				names[first+i] = fmt.Sprintf("%s-%d", finalsRoles[i%len(finalsRoles)], i/len(finalsRoles))
+			}
 		}
 	}
 	if o.Profile == "live-hard" {
@@ -150,6 +169,7 @@ type Row struct {
 	NetPer100, DeliveryRatio, AvgTripTurns *float64
 }
 type Round struct {
+	Relay     *strategy.RelayStats `json:",omitempty"` // our-0 only, for isolated paired trials.
 	Seed      int64
 	Rows      []Row
 	TurnTimes []time.Duration `json:"-"`
@@ -210,6 +230,14 @@ func (s *Stats) add(v Stats) {
 	s.Losses.Enemy += v.Losses.Enemy
 	s.Losses.Spawn += v.Losses.Spawn
 	s.Losses.Recall += v.Losses.Recall
+	if v.Triggers != nil {
+		if s.Triggers == nil {
+			s.Triggers = new(TrapTriggers)
+		}
+		s.Triggers.Hatch += v.Triggers.Hatch
+		s.Triggers.Teleport += v.Triggers.Teleport
+		s.Triggers.Ball += v.Triggers.Ball
+	}
 	if v.Finals != nil {
 		if s.Finals == nil {
 			s.Finals = new(FinalsMetrics)
@@ -238,6 +266,8 @@ type match struct {
 	rivals      []rival
 	mirrors     []bot
 	finals      []finalsRival
+	real        []realRival
+	field       realField
 	commands    []game.Command
 	recordIndex int
 	encoder     *json.Encoder
@@ -264,7 +294,14 @@ func newMatch(o Options, configs []game.Config, overlay *Overlay, recordIndex in
 				m.mirrors[i].control = new(controlBot)
 			}
 		}
-		m.finals = make([]finalsRival, opponents-len(m.mirrors))
+		if o.Profile == ProfileFinalsReal {
+			m.real = make([]realRival, opponents-len(m.mirrors))
+			for i := range m.real {
+				m.real[i].init(realMix[i%len(realMix)], i, o.Diameter)
+			}
+		} else {
+			m.finals = make([]finalsRival, opponents-len(m.mirrors))
+		}
 		for i := range m.finals {
 			m.finals[i].kind = i % len(finalsRoles)
 			if m.finals[i].kind == centerPack {
@@ -297,6 +334,9 @@ func (m *match) step(ctx context.Context) error {
 	if len(m.rivals) > 0 {
 		f = e.forecast()
 	}
+	if len(m.real) > 0 {
+		m.field.indexWorld(e)
+	}
 	for ti := range m.commands {
 		var s game.Snapshot
 		var d game.TickDecision
@@ -309,6 +349,13 @@ func (m *match) step(ctx context.Context) error {
 			b = &m.bots[ti]
 		case j < len(m.mirrors):
 			b = &m.mirrors[j]
+		case len(m.real) != 0:
+			r := &m.real[j-len(m.mirrors)]
+			m.field.observe(e, ti, r)
+			d.Command = r.decide(&m.field.realView)
+			if ti == m.recordIndex {
+				s = e.Snapshot(ti)
+			}
 		case len(m.finals) != 0:
 			r := &m.finals[j-len(m.mirrors)]
 			if r.navigator != nil {
@@ -370,7 +417,12 @@ func play(ctx context.Context, o Options, configs []game.Config, overlay *Overla
 		rows[i].Stats = t.Stats
 	}
 	rankRows(rows, o.Turns, false)
-	return Round{Seed: o.Seed, Rows: rows, TurnTimes: times}, nil
+	round := Round{Seed: o.Seed, Rows: rows, TurnTimes: times}
+	if len(m.bots) > 0 && m.bots[0].cfg.EnableRelay {
+		metrics := m.bots[0].planner.RelayStats()
+		round.Relay = &metrics
+	}
+	return round, nil
 }
 
 // Run isolates each round and merges standings and optional recordings in seed

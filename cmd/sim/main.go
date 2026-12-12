@@ -34,6 +34,9 @@ func table(out io.Writer, rows []sim.Row, hard, finals bool) error {
 	if finals {
 		fmt.Fprint(w, "\tEnemyDeaths(Edge/Middle/Center)\tGrossCoinDrops(Ball/Hatch/Enemy)")
 	}
+	if len(rows) > 0 && rows[0].Triggers != nil {
+		fmt.Fprint(w, "\tSteps\tTriggers(H/T/B)")
+	}
 	fmt.Fprintln(w)
 	for _, r := range rows {
 		l := r.Losses
@@ -58,6 +61,9 @@ func table(out io.Writer, rows []sim.Row, hard, finals bool) error {
 			}
 			fmt.Fprintf(w, "\t%d/%d/%d\t%d/%d/%d", f.EnemyDeathsEdge, f.EnemyDeathsMiddle, f.EnemyDeathsCenter, f.GrossCoinsDroppedBall, f.GrossCoinsDroppedHatch, f.GrossCoinsDroppedEnemy)
 		}
+		if h := r.Triggers; h != nil {
+			fmt.Fprintf(w, "\t%d\t%d/%d/%d", r.Steps, h.Hatch, h.Teleport, h.Ball)
+		}
 		fmt.Fprintln(w)
 	}
 	return w.Flush()
@@ -76,7 +82,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	o := sim.Defaults()
 	fs := flag.NewFlagSet("sim", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&o.Profile, "profile", o.Profile, "map and rules profile: default, live, live-hard, live-finals, live-finals-7x7 or live-finals-7x7-s8")
+	fs.StringVar(&o.Profile, "profile", o.Profile, "map and rules profile: default, live, live-hard, live-finals, live-finals-7x7, live-finals-7x7-s8 or live-finals-real")
 	fs.IntVar(&o.FinalsMirrors, "mirror", 0, "number of opposing clones of our-0 (finals profiles only)")
 	fs.IntVar(&o.Rules.SpawnImmunity, "spawn-immunity", 0, "first visible immunity after leaving spawn: 7 (default) or 8; seven-mouse profiles only")
 	fs.StringVar(&o.Strategy, "strategy", o.Strategy, "our-0 stack: v11 or v12")
@@ -119,6 +125,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if !explicit["diameter"] {
 		o.Diameter = preset.Diameter
 	}
+	if !explicit["workers"] {
+		o.Workers = preset.Workers
+	}
 	if !explicit["turns"] {
 		o.Turns = preset.Turns
 	}
@@ -137,7 +146,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 
 	if explicit["spawn-immunity"] {
 		if !sim.IsSquad7(o.Profile) || (o.Rules.SpawnImmunity != 7 && o.Rules.SpawnImmunity != 8) {
-			return fmt.Errorf("-spawn-immunity requires -profile %s or %s and value 7 or 8", sim.ProfileFinals7, sim.ProfileFinals7S8)
+			return fmt.Errorf("-spawn-immunity requires a seven-mouse profile and value 7 or 8")
 		}
 	} else {
 		o.Rules.SpawnImmunity = preset.Rules.SpawnImmunity
@@ -145,7 +154,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	finals := sim.IsFinals(o.Profile)
 	hard := o.Profile == "live-hard" || finals
 	if explicit["mirror"] && !finals {
-		return fmt.Errorf("-mirror requires -profile live-finals, %s or %s", sim.ProfileFinals7, sim.ProfileFinals7S8)
+		return fmt.Errorf("-mirror requires a finals profile")
 	}
 	if hard && *mapPath != "" && !explicit["map-turn"] {
 		return fmt.Errorf("%s requires -map-turn when using -map-jsonl to avoid future observations", o.Profile)
@@ -236,6 +245,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		fmt.Fprintf(out, "Seed %d, diameter %d, %d turns\n", r.Seed, o.Diameter, o.Turns)
 		if err := table(out, r.Rows, hard, finals); err != nil {
 			return err
+		}
+		if a := r.Relay; a != nil {
+			fmt.Fprintf(out, "Relay seed=%d direct=%d ring=%d transfers=%d arrivals=%d probes=%d\n", r.Seed, a.Direct, a.Ring, a.Transfers, a.Arrivals, a.Probes)
 		}
 		if err := timing(out, r.TurnTimes); err != nil {
 			return err

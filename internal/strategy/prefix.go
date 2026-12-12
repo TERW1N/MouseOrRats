@@ -309,7 +309,7 @@ func (d *dispatch) waypoint(j *job) (game.Point, bool) {
 		d.release(j)
 		d.destination(j)
 	}
-	if j.mode == "rejoin exit route" || j.mode == "bypass hazard" || j.mode == "macro scout" || j.mode == "macro courier" || j.mode == "probe frontier" {
+	if j.relay || j.mode == "rim exit" || j.mode == "rejoin exit route" || j.mode == "bypass hazard" || j.mode == "macro scout" || j.mode == "macro courier" || j.mode == "probe frontier" {
 		return j.target, true
 	}
 	if r := j.route; r != nil && r.escapeUntil > d.w.TurnNo && !j.spawn && !immediate {
@@ -407,8 +407,8 @@ func (d *dispatch) gradient(j *job, index int) []game.Point {
 	goal, precise := d.waypoint(j)
 	immediateLoot := j.mode == "loot" && goal == j.target && j.search.steps(goal) > 0 && j.search.steps(goal) <= m.Speed
 	soft := m.Equipment.Cap == 0 && len(d.w.BallDangerSoft) > 0 || len(d.w.TempTrapCaution) > 0
-	s.sharedSoft = d.sharedSoft
-	defer func() { s.sharedSoft = nil }()
+	s.sharedSoft, s.strictRelay = d.sharedSoft, j.relay
+	defer func() { s.sharedSoft, s.strictRelay = nil, false }()
 	choose := func(avoidSoft bool) endpoint {
 		s.build(n, m, min(m.Speed, localRadius), false, avoidSoft, d.trailPenalty(m))
 		return d.choosePrefix(j, index, goal, precise, avoidSoft)
@@ -573,6 +573,9 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 				continue
 			}
 			fog := n.cellKind[id] == game.Unknown
+			if j.relay && (relayObstacle(d.w, q) || fog && (q != j.target || j.mode != "ring sprint" && j.mode != "probe frontier")) {
+				continue
+			}
 			if q == m.Position || !d.canLand(m, q) || avoidSoft && (m.Equipment.Cap == 0 && d.w.BallDangerSoft[q] || d.w.CautionAt(q)) {
 				continue
 			}
@@ -653,7 +656,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 			}
 			// A mouse with no reserve can take supplies along its assigned
 			// route without a separate return trip to the same corridor.
-			if m.Equipment.Cap == 0 && m.Pocket.Cheese == 0 && (!d.targets[q] || q == j.target) {
+			if !j.relay && !j.fastRim && m.Equipment.Cap == 0 && m.Pocket.Cheese == 0 && (!d.targets[q] || q == j.target) {
 				if l, ok := d.w.Loot[q]; ok && l.LastSeenTurn == d.w.TurnNo {
 					switch {
 					case l.Cheese > 0 || l.Cap > 0:

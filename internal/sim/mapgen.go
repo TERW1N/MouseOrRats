@@ -58,6 +58,7 @@ type arena struct {
 	live, hard   bool
 	seven        bool
 	finals       bool
+	real         *realMap
 	size, radius int
 	center       point
 	floor        []bool
@@ -356,7 +357,11 @@ func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, p
 	a.live = profile == "live" || a.hard
 	geom := stream(seed, 1)
 	var roomErr error
-	if a.hard {
+	if profile == ProfileFinalsReal {
+		a.real = new(realMap)
+		a.realMaze(geom)
+		roomErr = a.makeRealRooms(teams, geom.Float64()*2*math.Pi, o)
+	} else if a.hard {
 		a.hardMaze(geom)
 		roomErr = a.makeHardRooms(teams, geom.Float64()*2*math.Pi, geom.IntN(hardRoomShapes), o)
 	} else {
@@ -370,6 +375,17 @@ func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, p
 		return nil, err
 	}
 	if o != nil {
+		if a.real != nil {
+			inner, outer := realRings(a.radius)
+			for _, p := range o.order {
+				d := sq(p.Sub(a.center))
+				for _, hi := range [2]int{inner, outer} {
+					if d >= (hi-5)*(hi-5) && d <= hi*hi && !a.open(p) {
+						return nil, fmt.Errorf("observed wall %v conflicts with continuous track at radius %d", p, hi)
+					}
+				}
+			}
+		}
 		if err := o.connectRooms(a); err != nil {
 			return nil, err
 		}
@@ -382,6 +398,12 @@ func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, p
 		if a.dist[a.index(rm.door)] < 0 {
 			return nil, fmt.Errorf("spawn at %v disconnected from exit", rm.door)
 		}
+	}
+	if a.real != nil {
+		if err := a.realItems(seed, rates, o); err != nil {
+			return nil, err
+		}
+		return a, nil
 	}
 	protected := a.protectedFloor()
 	tr, br, lr := stream(seed, 2), stream(seed, 3), stream(seed, 4)

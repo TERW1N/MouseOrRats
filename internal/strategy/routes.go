@@ -27,11 +27,18 @@ func (d *dispatch) trailPenalty(m game.Mouse) int {
 	if scout(m) {
 		return min(2, d.cfg.UnwalkedPenalty)
 	}
+	if d.cfg.EnablePelotonFix && len(d.w.Confirmed) == 0 {
+		for _, peer := range d.w.Mice {
+			if peer.HP > 0 && peer.ID != m.ID && scout(peer) && peer.Position.Dist(m.Position) <= localRadius {
+				return max(18, d.cfg.UnwalkedPenalty)
+			}
+		}
+	}
 	return d.cfg.UnwalkedPenalty
 }
 
 func trailEntry(w *game.World, p game.Point, kind game.CellKind, penalty int) float64 {
-	if penalty == 0 || kind != game.Floor || w.OwnSafe[p] {
+	if penalty == 0 || kind != game.Floor || w.OwnSafe[p] || w.BallTrapFree[p] {
 		return 0
 	}
 	if w.EnemySafe[p] {
@@ -69,6 +76,8 @@ type lootAttempt struct {
 }
 
 type routeState struct {
+	relay                                relayRun
+	patrol                               patrolState
 	bankRem, bankMiss                    int
 	bankActive                           bool
 	pursuit                              game.Point
@@ -203,11 +212,11 @@ func (p *Planner) syncRoutes(w *game.World) {
 					continue
 				}
 				for _, action := range sent.Mice {
-					if action.ID == m.ID && len(action.Path) > 0 {
+					if path := action.TravelPath(); action.ID == m.ID && len(path) > 0 {
 						if r.blocked == nil {
 							r.blocked = make(map[game.Point]int)
 						}
-						r.blocked[action.Path[len(action.Path)-1]] = w.TurnNo + 8
+						r.blocked[path[len(path)-1]] = w.TurnNo + 8
 						collision = true
 						break
 					}
@@ -223,6 +232,15 @@ func (p *Planner) syncRoutes(w *game.World) {
 		period := r.observeEnd(&p.nav, w, m)
 		if period >= 2 && len(r.macroPath) > 0 {
 			r.yieldMacro(w.TurnNo)
+		}
+		if r.relay.active {
+			if period >= 2 {
+				r.relay.stop(w.TurnNo)
+			} else {
+				// Along a ring, decreasing shaft/arc distance replaces radial stall.
+				r.StallStreak = 0
+				continue
+			}
 		}
 		r.StallStreak++
 		r.best = min(r.best, dist)
@@ -462,7 +480,8 @@ func (d *dispatch) assignBranches() {
 			continue
 		}
 		if !scout(m) || j.mode != "" && j.mode != "loot" || r.branchAnchor == m.Position ||
-			j.search.steps(r.branchAnchor) < 1 || !d.nav.frontier(d.nav.index(r.branchAnchor)) {
+			j.search.steps(r.branchAnchor) < 1 || !d.nav.frontier(d.nav.index(r.branchAnchor)) ||
+			d.cfg.EnableFogPocketFilter && d.nav.pocketFrontier(d.nav.index(r.branchAnchor), m.Position) {
 			r.anchored = false
 			continue
 		}
@@ -479,6 +498,8 @@ func (d *dispatch) assignBranches() {
 			if r.escapeUntil > d.w.TurnNo {
 				best = unreachable
 			}
+			pocketCost := best
+			var fallback game.Point
 			for _, slot := range s.order[1:s.count] {
 				q := s.point(int(slot))
 				id := d.nav.index(q)
@@ -499,7 +520,16 @@ func (d *dispatch) assignBranches() {
 				if !separate {
 					continue
 				}
+				if d.cfg.EnableFogPocketFilter && d.nav.pocketFrontier(id, m.Position) {
+					if dist < pocketCost {
+						pocketCost, fallback = dist, q
+					}
+					continue
+				}
 				best, r.branchAnchor, r.anchored = dist, q, true
+			}
+			if !r.anchored && pocketCost < best {
+				r.branchAnchor, r.anchored = fallback, true
 			}
 			if r.anchored {
 				anchors = append(anchors, r.branchAnchor)
@@ -520,6 +550,7 @@ func (d *dispatch) trailWaypoint(j *job) (game.Point, bool) {
 		return game.Point{}, false
 	}
 	best := int64(0)
+	penalty := d.trailPenalty(m)
 	var goal game.Point
 	for _, slot := range s.order[1:s.count] {
 		steps := int(s.localDist[slot])
@@ -535,8 +566,8 @@ func (d *dispatch) trailWaypoint(j *job) (game.Point, bool) {
 		if progress < int64(steps*floorCost)/2 {
 			continue
 		}
-		cleared := float64(steps*d.cfg.UnwalkedPenalty) - s.trailCost[slot]
-		if cleared < float64(d.cfg.UnwalkedPenalty*steps)/2 {
+		cleared := float64(steps*penalty) - s.trailCost[slot]
+		if cleared < float64(penalty*steps)/2 {
 			continue
 		}
 		score := 2*progress + int64(2*cleared)
@@ -557,6 +588,9 @@ func (d *dispatch) escortCouriers() {
 	for i := range d.jobs {
 		j := &d.jobs[i]
 		m, s := j.mouse, j.search
+		if d.cfg.EnablePelotonFix && len(d.w.Confirmed) == 0 && !scout(m) {
+			continue // No verified trail: let the ordinary planner advance.
+		}
 		if j.mode != "" || j.spawn || j.macroScout || !d.cfg.EnableDualScout && m.Pocket.Cheese > 0 || (scout(m) && !d.hasMacroLeader()) || m.Equipment.Cap > 0 && !d.hasMacroLeader() ||
 			len(d.w.OwnSafe) == 0 || !d.free(m, m.Position) || d.w.TurnNo-j.route.progressTurn >= 10 {
 			continue
@@ -568,6 +602,9 @@ func (d *dispatch) escortCouriers() {
 		var leader game.Mouse
 		nearest := localRadius + 1
 		for _, peer := range d.w.Mice {
+			if route := d.routes[peer.ID]; route != nil && route.relay.active {
+				continue
+			}
 			if d.hasMacroLeader() && (d.routes[peer.ID] == nil || !d.routes[peer.ID].wasScout) {
 				continue
 			}
@@ -728,6 +765,9 @@ func (d *dispatch) followClearedSteps() {
 	for i := range d.jobs {
 		j := &d.jobs[i]
 		m := j.mouse
+		if surveying && d.cfg.EnablePelotonFix && !scout(m) {
+			continue
+		}
 		if j.mode != "" || j.macroScout || j.spawn || j.route.StallStreak >= 8 {
 			continue
 		}
@@ -738,16 +778,17 @@ func (d *dispatch) followClearedSteps() {
 		var target game.Point
 		for _, a := range sent.Mice {
 			r := d.routes[a.ID]
-			if r == nil || surveying && !r.wasScout || a.ID == m.ID || len(a.Path) == 0 {
+			trail := a.TravelPath()
+			if r == nil || r.relay.active || surveying && !r.wasScout || a.ID == m.ID || len(trail) == 0 {
 				continue
 			}
 			prev := r.recentEnds[(w.TurnNo-1)%len(r.recentEnds)]
 			if !prev.observed || prev.turn != w.TurnNo-1 || !slices.ContainsFunc(w.Moves, func(move game.MoveResult) bool {
-				return move.MouseID == a.ID && move.Completed && move.Steps == len(a.Path)
+				return move.MouseID == a.ID && move.Completed && move.Steps == len(trail)
 			}) {
 				continue
 			}
-			for k, q := range a.Path {
+			for k, q := range trail {
 				dist := j.search.steps(q)
 				if dist <= 0 || dist > 2*m.Speed || !w.OwnSafe[q] || !d.free(m, q) || d.targets[q] {
 					continue
@@ -773,7 +814,7 @@ func (d *dispatch) followClearedSteps() {
 				// Stay behind the moving scout. Do not run back to an old landing
 				// when a peer stopped for loot or returned along the same branch.
 				progress := int(d.nav.distance(d.nav.index(m.Position)) - d.nav.distance(d.nav.index(end)))
-				forward := end.Dist(a.Path[len(a.Path)-1]) < m.Position.Dist(a.Path[len(a.Path)-1])
+				forward := end.Dist(trail[len(trail)-1]) < m.Position.Dist(trail[len(trail)-1])
 				if !forward || progress <= 0 && (!surveying || r.macroGoal.Dist(end) >= r.macroGoal.Dist(m.Position)) || !surveying && fresh > 1 {
 					continue
 				}
@@ -788,6 +829,102 @@ func (d *dispatch) followClearedSteps() {
 		}
 		if best >= 0 {
 			d.claim(j, "follow scout", target)
+		}
+	}
+}
+
+// A hatch can wound the scout, changing its role before we see the result.
+// Only the verified walk before the triggering step is evidence this turn.
+func (d *dispatch) trapPrefix(peer game.Mouse) []game.Point {
+	w := d.w
+	cmd := w.LastAccepted
+	if cmd.RoundID != w.RoundID || cmd.TurnNo != w.TurnNo-1 || peer.Equipment.Cap > 0 || peer.Pocket.Coins >= 2 {
+		return nil
+	}
+	for _, a := range cmd.Mice {
+		if a.ID != peer.ID || a.Target != "" {
+			continue
+		}
+		for _, mv := range w.Moves {
+			if mv.MouseID != peer.ID || mv.Completed || mv.Reason != "trap" || mv.Steps < 2 || mv.Steps > len(a.Path) ||
+				mv.Requested != 0 && mv.Requested != len(a.Path) || mv.Alive != nil && !*mv.Alive ||
+				mv.Position == nil || *mv.Position != peer.Position || a.Path[mv.Steps-1] != peer.Position {
+				continue
+			}
+			prefix := a.Path[:mv.Steps-1]
+			for i, q := range prefix {
+				if q.Dist(a.Path[i+1]) != 1 || q == peer.Position {
+					return nil
+				}
+			}
+			return prefix
+		}
+	}
+	return nil
+}
+
+func (d *dispatch) assignPeloton() {
+	w, s := d.w, d.bypass
+	extra := make(map[game.Point]bool)
+	var leaders []game.Point
+	for _, peer := range w.Mice {
+		if peer.HP <= 0 {
+			continue
+		}
+		prefix := d.trapPrefix(peer)
+		if !scout(peer) && len(prefix) == 0 {
+			continue
+		}
+		for _, q := range prefix {
+			extra[q] = true
+		}
+		leaders = append(leaders, peer.Position)
+	}
+	if len(leaders) == 0 || len(extra)+len(w.OwnSafe) == 0 {
+		return
+	}
+	for i := range d.jobs {
+		j := &d.jobs[i]
+		m := j.mouse
+		if j.mode != "" || j.spawn || j.macroScout || scout(m) || m.Speed <= 0 || j.route.StallStreak >= 8 || j.route.escapeUntil > w.TurnNo {
+			continue
+		}
+		start := d.nav.distance(d.nav.index(m.Position))
+		// A wounded mouse may contribute its own partial walk, but cannot
+		// turn itself into a leader.
+		if len(leaders) == 1 && leaders[0] == m.Position {
+			continue
+		}
+		s.sharedSoft = d.sharedSoft
+		s.buildFiltered(d.nav, m, m.Speed, false, true, false, extra)
+		s.sharedSoft = nil
+		best := 0
+		var path []game.Point
+		for _, slot := range s.order[1:s.count] {
+			q := s.point(int(slot))
+			left := d.nav.distance(d.nav.index(q))
+			progress := max(0, int(start-left))
+			for _, p := range leaders {
+				dist := m.Position.Dist(p)
+				if dist == 0 || dist > localRadius || d.nav.distance(d.nav.index(p)) > start {
+					continue
+				}
+				if gain := dist - q.Dist(p); gain > 0 {
+					progress = max(progress, gain*floorCost+1)
+				}
+			}
+			if progress <= best || d.targets[q] || !d.canLand(m, q) || d.trappedByNextSweep(m, q, s.crossed[slot]) {
+				continue
+			}
+			candidate := s.path(q, m.Speed)
+			if d.safePath(j, candidate) && d.unthreatenedLanding(m, candidate) {
+				path, best = candidate, progress
+			}
+		}
+		if len(path) > 0 {
+			j.action.Path = path
+			d.claim(j, "peloton", path[len(path)-1])
+			d.move(i)
 		}
 	}
 }

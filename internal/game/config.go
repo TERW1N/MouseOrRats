@@ -11,6 +11,12 @@ import (
 
 const MaxMacroExpansionsPerTurn = 3200
 
+const (
+	CombatOff        = "off"
+	CombatHybrid     = "hybrid"
+	CombatRingHunter = "ring_hunter"
+)
+
 type Weights struct {
 	Coins          float64 `json:"coins"`
 	Cheese         float64 `json:"cheese"`
@@ -38,24 +44,42 @@ type Config struct {
 	SafetyMargin              int      `json:"safetyMargin"`
 	TurnSeconds               float64  `json:"turnSeconds"`
 	LootMaxAge                int      `json:"lootMaxAge"`
+	EnableBallPathSafe        bool     `json:"enableBallPathSafe,omitempty"`
+	EnableStuckSoloRecall     bool     `json:"enableStuckSoloRecall,omitempty"`
+	EnableRelay               bool     `json:"enableRelay,omitempty"`
+	EnableRingRelay           bool     `json:"enableRingRelay,omitempty"`
+	RelayRingArc              int      `json:"relayRingArc,omitempty"`
+	EnableFogPocketFilter     bool     `json:"enableFogPocketFilter,omitempty"`
+	EnableFastRimExit         bool     `json:"enableFastRimExit,omitempty"`
 	EnableRecall              bool     `json:"enableRecall"`
 	EnableMacroNav            bool     `json:"enableMacroNav"`
 	EnableDualScout           bool     `json:"enableDualScout"`
+	EnablePelotonFix          bool     `json:"enablePelotonFix"`
 	EnableTrip1PostExitRecall bool     `json:"enableTrip1PostExitRecall"`
 	EnablePreExitSoloRecall   bool     `json:"enablePreExitSoloRecall"`
 	EnableBankNow             bool     `json:"enableBankNow"`
+	CombatMode                string   `json:"combatMode,omitempty"`
+	EnableAntiVibecoderDash   bool     `json:"enableAntiVibecoderDash"`
+	SelectiveDash             bool     `json:"selectiveDash,omitempty"`
 	RecallThreshold           int      `json:"recallThreshold"` // Server requires strictly fewer active mice.
 	Weights                   Weights  `json:"weights"`
 }
 
 func DefaultConfig() Config {
 	return Config{PriorCenter: &Point{455, 455}, InitialRadius: 442, RadialWeight: 2.2, UnwalkedPenalty: 14, CarryThreshold: 4, BeltCarryThreshold: 6, SafetyMargin: 5, TurnSeconds: 1.5,
-		MacroSquadBudget: 200, EnableMacroNav: true, EnableDualScout: true, EnableTrip1PostExitRecall: true, EnablePreExitSoloRecall: true, EnableBankNow: true,
+		MacroSquadBudget: 200, EnableMacroNav: true, EnableDualScout: true, EnableTrip1PostExitRecall: true, EnablePreExitSoloRecall: true, EnableBankNow: true, CombatMode: CombatOff,
+		EnableBallPathSafe: false, EnableStuckSoloRecall: false, EnableRelay: false,
+		EnableRingRelay: false, RelayRingArc: 320, EnableFogPocketFilter: false, EnableFastRimExit: false,
 		LootMaxAge: 35, EnableRecall: true, RecallThreshold: 3,
 		Weights: Weights{Coins: 15, Cheese: 9, Bag: 18, Boots: 42, Belt: 30, Armor: 17, Cap: 12, Frontier: 5, CenterProgress: 0.18}}
 }
 func (c Config) validate() error {
-	if c.MacroSquadBudget < 0 || c.MacroSquadBudget > MaxMacroExpansionsPerTurn || c.UnwalkedPenalty < 0 || c.InitialRadius <= 0 || c.RadialWeight < 0 || c.CarryThreshold <= 0 || c.BeltCarryThreshold <= 0 || c.SafetyMargin < 0 ||
+	switch c.CombatMode {
+	case CombatOff, CombatHybrid, CombatRingHunter:
+	default:
+		return errors.New("invalid combatMode")
+	}
+	if c.RelayRingArc < 0 || c.MacroSquadBudget < 0 || c.MacroSquadBudget > MaxMacroExpansionsPerTurn || c.UnwalkedPenalty < 0 || c.InitialRadius <= 0 || c.RadialWeight < 0 || c.CarryThreshold <= 0 || c.BeltCarryThreshold <= 0 || c.SafetyMargin < 0 ||
 		c.TurnSeconds < 0.001 || c.TurnSeconds > 3600 || c.LootMaxAge < 0 || c.RecallThreshold < 1 {
 		return errors.New("strategy parameters out of range")
 	}
@@ -119,6 +143,9 @@ func (f *ConfigFile) Reload() error {
 	}
 	if next.BankWeights, err = phaseWeights(next.Bank, next.Weights); err != nil {
 		return err
+	}
+	if next.CombatMode == "" {
+		next.CombatMode = CombatOff
 	}
 	if err := next.validate(); err != nil {
 		return err

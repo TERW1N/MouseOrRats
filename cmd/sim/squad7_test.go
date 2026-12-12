@@ -78,3 +78,37 @@ func TestSpeed8CLIRecording(t *testing.T) {
 		}
 	}
 }
+
+func TestRealProfileCLI(t *testing.T) {
+	p := config(t)
+	dest := filepath.Join(t.TempDir(), "rivals.jsonl")
+	var standings, recording []byte
+	for _, workers := range []string{"1", "2"} {
+		args := []string{"-profile", "live-finals-real", "-diameter", "151", "-teams", "12", "-turns", "12", "-seed", "42", "-rounds", "2", "-workers", workers, "-config", p, "-timing=false", "-record-team", "ring_wolfpack-0", "-record-out", dest}
+		var buf bytes.Buffer
+		if err := run(context.Background(), args, &buf, &buf); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"squad 7, first external immunity 7", "ring_wolfpack-0", "hybrid_relay-0", "explorer-0", "mid_camper-0", "Steps", "Triggers(H/T/B)", "Tournament"} {
+			if !strings.Contains(buf.String(), key) {
+				t.Fatal("missing", key)
+			}
+		}
+		data, err := os.ReadFile(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if workers == "1" {
+			standings, recording = buf.Bytes(), data
+			var entry struct{ RawResp game.Snapshot }
+			if err := json.NewDecoder(bytes.NewReader(data)).Decode(&entry); err != nil {
+				t.Fatal(err)
+			}
+			if len(entry.RawResp.Mice) != 7 || entry.RawResp.Mice[0].Speed != 8 {
+				t.Fatal("wrong rival snapshot")
+			}
+		} else if !bytes.Equal(standings, buf.Bytes()) || !bytes.Equal(recording, data) {
+			t.Fatal("worker count changed rankings or rival recording")
+		}
+	}
+}

@@ -54,16 +54,13 @@ func ValidateAndSanitize(w *game.World, d game.TickDecision) (game.TickDecision,
 				continue
 			}
 			a := actions[m.ID]
-			p := m.Position
-			if n := len(a.Path); n > 0 {
-				p = a.Path[n-1]
-			}
+			p := a.Landing(m.Position)
 			old, occupied := owner[p]
 			if !occupied {
 				owner[p] = m.ID
 				continue
 			}
-			if len(a.Path) < len(actions[old].Path) {
+			if len(a.TravelPath()) < len(actions[old].TravelPath()) {
 				losers[old] = true
 				owner[p] = m.ID
 			} else {
@@ -73,8 +70,14 @@ func ValidateAndSanitize(w *game.World, d game.TickDecision) (game.TickDecision,
 		changed := false
 		for _, m := range w.Mice {
 			a := actions[m.ID]
-			if losers[m.ID] && len(a.Path) > 0 {
-				a.Path = safeLanding(w, m, a.Path[:len(a.Path)-1])
+			if path := a.TravelPath(); losers[m.ID] && len(path) > 0 {
+				// A shortened dash cannot strike. Revalidate as a walk,
+				// including the smaller speed limit and the new landing.
+				if a.Target != "" {
+					a = dashFallback(w, m, a, path[:len(path)-1])
+				} else {
+					a.Path = safeLanding(w, m, path[:len(path)-1])
+				}
 				actions[m.ID] = a
 				changed = true
 				warnings = append(warnings, m.ID+": endpoint collision")
@@ -126,7 +129,14 @@ func sanitize(w *game.World, m game.Mouse, a game.MouseAction) (game.MouseAction
 			warnings = append(warnings, "unknown equipment")
 		}
 	}
-	if a.Target != "" || a.Boost || len(a.Path) > 0 && (a.Facing != "" || a.Heal != 0) || a.Heal != 0 && a.Facing != "" {
+	if a.Target != "" || a.Boost {
+		if validDash(w, m, a) {
+			clean.Target, clean.Boost, clean.Path = a.Target, a.Boost, slices.Clone(a.Path)
+			return clean, warnings
+		}
+		return dashFallback(w, m, clean, a.TravelPath()), append(warnings, "invalid dash")
+	}
+	if len(a.Path) > 0 && (a.Facing != "" || a.Heal != 0) || a.Heal != 0 && a.Facing != "" {
 		return clean, append(warnings, "unsupported or conflicting actions")
 	}
 	if a.Heal != 0 {
@@ -204,11 +214,7 @@ func emergencyPath(w *game.World, m game.Mouse, actions map[string]game.MouseAct
 		if other.ID == m.ID || other.HP <= 0 {
 			continue
 		}
-		p := other.Position
-		if path := actions[other.ID].Path; len(path) > 0 {
-			p = path[len(path)-1]
-		}
-		occupied[p] = true
+		occupied[actions[other.ID].Landing(other.Position)] = true
 	}
 	for _, enemy := range w.Enemy {
 		occupied[enemy.Position] = true
@@ -252,4 +258,35 @@ func emergencyPath(w *game.World, m game.Mouse, actions map[string]game.MouseAct
 		}
 	}
 	return forced
+}
+
+func validDash(w *game.World, m game.Mouse, a game.MouseAction) bool {
+	if a.Target == "" || a.Heal != 0 || a.Facing != "" || a.Boost && m.Pocket.Cheese < 1 ||
+		len(a.Path) == 0 || len(a.Path) > m.DashReach(a.Boost)+1 {
+		return false
+	}
+	i := slices.IndexFunc(w.Enemy, func(e game.EnemyMouse) bool { return e.ID == a.Target })
+	if i < 0 || !w.CanTarget(m, w.Enemy[i]) {
+		return false
+	}
+	target := w.Enemy[i].Position
+	stop := a.Landing(m.Position)
+	if a.Path[len(a.Path)-1] != target || stop.Add(m.Facing.Delta()) != target ||
+		!w.DashStopFree(m, stop) || !w.DashCellSafe(m, stop) {
+		return false
+	}
+	movement := w.StepsFor(m)
+	from, crossed := m.Position, false
+	for _, p := range a.TravelPath() {
+		if from.Dist(p) != 1 || w.Grid[p].Kind == game.Unknown || !movement.CanStep(from, p, crossed) || !w.DashCellSafe(m, p) {
+			return false
+		}
+		from, crossed = p, crossed || movement.OutsideAt(p)
+	}
+	return w.Grid[target].Kind != game.Unknown && movement.CanStep(stop, target, crossed)
+}
+
+func dashFallback(w *game.World, m game.Mouse, a game.MouseAction, path []game.Point) game.MouseAction {
+	walk, _ := sanitize(w, m, game.MouseAction{ID: m.ID, Equip: a.Equip, Path: path})
+	return walk
 }

@@ -18,6 +18,10 @@ func endpoint(u unit, p *intent) point {
 // Each pass reads one set of endpoints, then shortens every losing route.
 // Total route length strictly decreases whenever a conflict survives.
 func (e *Engine) resolve(plans []intent) {
+	if e.board.real != nil {
+		e.resolveReal(plans)
+		return
+	}
 	groups := make(map[point]contest, len(plans))
 	for {
 		clear(groups)
@@ -57,6 +61,59 @@ func (e *Engine) resolve(plans []intent) {
 		}
 	}
 }
+
+// Keep the unique winners from earlier passes. Only shortened routes
+// need to bid again. This bounds the number of bids by live mice plus
+// their total path length, even for a queue backing up through a door.
+func (e *Engine) resolveReal(plans []intent) {
+	type bid struct {
+		unit int
+		tied bool
+	}
+	winners := make(map[point]bid, len(plans))
+	pending := make([]int, 0, len(plans))
+	losers := make([]int, 0, len(plans))
+	for i := range e.units {
+		if e.units[i].live {
+			pending = append(pending, i)
+		}
+	}
+	for len(pending) > 0 {
+		for _, i := range pending {
+			q := endpoint(e.units[i], &plans[i])
+			w, found := winners[q]
+			if !found {
+				winners[q] = bid{unit: i}
+				continue
+			}
+			delta := len(plans[i].path) - len(plans[w.unit].path)
+			if delta <= 0 && !w.tied {
+				losers = append(losers, w.unit)
+			}
+			if delta >= 0 {
+				losers = append(losers, i)
+			}
+			if delta < 0 {
+				winners[q] = bid{unit: i}
+			} else if delta == 0 {
+				// Retain the tied length until all bids in this pass arrive.
+				winners[q] = bid{unit: w.unit, tied: true}
+			}
+		}
+		for _, i := range losers {
+			p := &plans[i]
+			q := endpoint(e.units[i], p)
+			if w := winners[q]; w.tied && w.unit == i {
+				delete(winners, q)
+			}
+			// Initial positions are distinct: a zero-step bid always wins.
+			p.path = p.path[:len(p.path)-1]
+			p.reason = "collision"
+		}
+		pending, losers = losers, pending[:0]
+	}
+}
+
 func (e *Engine) movement(plans []intent, dash bool) {
 	moving := false
 	for i := range plans {
@@ -186,12 +243,19 @@ func (e *Engine) strike(plans []intent) {
 		}
 		hits[j] = append(hits[j], hit{i, dashDamage(p.facing, v.Facing)})
 	}
+	// One sparse accumulator per phase. Only participating teams can
+	// win a positive hit, so updating every team per victim is unnecessary.
+	byTeam := make([]int, len(e.teams))
+	var attackers []int
 	for j, incoming := range hits {
 		if len(incoming) == 0 {
 			continue
 		}
 		u := &e.units[j]
-		byTeam := make([]int, len(e.teams))
+		for _, ti := range attackers {
+			byTeam[ti] = 0
+		}
+		attackers = attackers[:0]
 		total := 0
 		for _, h := range incoming {
 			if u.Equipment.Armor > 0 {
@@ -199,7 +263,11 @@ func (e *Engine) strike(plans []intent) {
 				continue
 			}
 			total += h.damage
-			byTeam[e.units[h.attacker].team] += h.damage
+			ti := e.units[h.attacker].team
+			if byTeam[ti] == 0 {
+				attackers = append(attackers, ti)
+			}
+			byTeam[ti] += h.damage
 		}
 		if total == 0 {
 			continue
@@ -210,7 +278,8 @@ func (e *Engine) strike(plans []intent) {
 			continue
 		}
 		best, winner := 0, -1
-		for team, damage := range byTeam {
+		for _, team := range attackers {
+			damage := byTeam[team]
 			switch {
 			case damage > best:
 				best, winner = damage, team
@@ -379,6 +448,9 @@ func (e *Engine) rollHard(plans []intent) {
 			slices.SortStableFunc(hits[i], func(a, b impact) int { return a.step - b.step })
 			for _, hit := range hits[i] {
 				b := &e.board.balls[hit.ball]
+				if counters := e.teams[u.team].Triggers; counters != nil {
+					counters.Ball++
+				}
 				b.again = e.turn + 1 + e.rules.BallDisarmTurns
 				damage := 75
 				if u.Equipment.Cap > 0 {
@@ -476,13 +548,18 @@ func (e *Engine) pickup(u *unit) {
 }
 func (e *Engine) restock() {
 	supply := &e.board.supply
-	if len(supply[2]) == 0 {
+	if e.board.real == nil && len(supply[2]) == 0 {
 		return
 	}
 	for kind, n := range e.pending {
 		for range n {
 			pool := supply[2]
-			if kind < 2 && e.board.finals {
+			if e.board.real != nil {
+				pool = e.board.real.replacement(kind, e.resources)
+				if len(pool) == 0 {
+					continue
+				}
+			} else if kind < 2 && e.board.finals {
 				// Select a band by total mass, then a uniform eligible cell
 				// within it. Gear is not part of the loose-loot calibration.
 				weight := [2]float64{finalsCoinWeight, finalsCheeseWeight}[kind]

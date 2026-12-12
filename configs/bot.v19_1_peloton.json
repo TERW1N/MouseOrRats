@@ -1,0 +1,56 @@
+{
+  "priorCenter": [
+    455,
+    455
+  ],
+  "initialRadius": 442,
+  "radialWeight": 2.2,
+  "carryThreshold": 4,
+  "beltCarryThreshold": 6,
+  "safetyMargin": 5,
+  "turnSeconds": 1.5,
+  "lootMaxAge": 35,
+  "enableRecall": true,
+  "enableMacroNav": true,
+  "macroSquadBudget": 200,
+  "enableDualScout": true,
+  "enableTrip1PostExitRecall": true,
+  "enablePreExitSoloRecall": true,
+  "enableBankNow": true,
+  "recallThreshold": 3,
+  "weights": {
+    "coins": 15,
+    "cheese": 9,
+    "bag": 18,
+    "boots": 42,
+    "belt": 30,
+    "armor": 17,
+    "cap": 12,
+    "frontier": 5,
+    "centerProgress": 0.35
+  },
+  "surveyWeights": {
+    "coins": 15,
+    "cheese": 14,
+    "bag": 18,
+    "boots": 42,
+    "belt": 22,
+    "armor": 17,
+    "cap": 18,
+    "frontier": 4,
+    "centerProgress": 0.42
+  },
+  "bankWeights": {
+    "coins": 32,
+    "cheese": 30,
+    "bag": 45,
+    "boots": 128,
+    "belt": 20,
+    "armor": 17,
+    "cap": 30,
+    "frontier": 5,
+    "centerProgress": 0.35
+  },
+  "combatMode": "hybrid",
+  "enablePelotonFix": true
+}

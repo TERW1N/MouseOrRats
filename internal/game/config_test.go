@@ -45,7 +45,7 @@ func TestShippedConfigAndDirections(t *testing.T) {
 	want := DefaultConfig()
 	want.PriorCenter, want.InitialRadius, want.RadialWeight = &Point{455, 455}, 442, 2.2
 	want.Weights.CenterProgress = 0.35
-	want.SurveyWeights = &Weights{Coins: 15, Cheese: 9, Bag: 45, Boots: 76, Belt: 40, Armor: 17, Cap: 12, Frontier: 4, CenterProgress: 0.16}
+	want.SurveyWeights = &Weights{Coins: 15, Cheese: 14, Bag: 18, Boots: 42, Belt: 22, Armor: 17, Cap: 18, Frontier: 4, CenterProgress: 0.42}
 	want.BankWeights = &Weights{Coins: 32, Cheese: 30, Bag: 45, Boots: 128, Belt: 20, Armor: 17, Cap: 30, Frontier: 5, CenterProgress: 0.35}
 	if err := f.Reload(); err != nil || !reflect.DeepEqual(f.Value, want) {
 		t.Fatal(f.Value, err)
@@ -105,6 +105,108 @@ func TestPhaseWeightsInheritCommonAndRetainExplicitZero(t *testing.T) {
 		}
 		if f.Value.SurveyWeights == nil || f.Value.SurveyWeights.Coins != 0 || f.Value.SurveyWeights.Boots != 82 || f.Value.Weights.Coins != DefaultConfig().Weights.Coins || f.Value.BankWeights != nil {
 			t.Fatal(f.Value)
+		}
+	}
+}
+
+func TestDashHotReload(t *testing.T) {
+	f := ConfigFile{Path: filepath.Join(t.TempDir(), "bot.json")}
+	for i, tc := range []struct {
+		data          string
+		on, selective bool
+	}{
+		{"{}", false, false},
+		{`{"enableAntiVibecoderDash":false}`, false, false},
+		{`{"enableAntiVibecoderDash":true,"selectiveDash":true}`, true, true},
+		{"{}", false, false},
+	} {
+		if err := os.WriteFile(f.Path, []byte(tc.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Unix(int64(i+1), 0)
+		if err := os.Chtimes(f.Path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Reload(); err != nil || f.Value.EnableAntiVibecoderDash != tc.on || f.Value.SelectiveDash != tc.selective {
+			t.Fatal(tc.data, err, f.Value)
+		}
+	}
+}
+
+func TestCombatHotReload(t *testing.T) {
+	f := ConfigFile{Path: filepath.Join(t.TempDir(), "bot.json")}
+	if c := DefaultConfig(); c.CombatMode != "off" || c.EnableAntiVibecoderDash {
+		t.Fatal(c)
+	}
+	for i, mode := range []string{"ring_hunter", "hybrid", "invalid", "off", ""} {
+		if err := os.WriteFile(f.Path, []byte(`{"combatMode":"`+mode+`"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Unix(int64(i+1), 0)
+		if err := os.Chtimes(f.Path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		err := f.Reload()
+		if mode == "invalid" {
+			if err == nil || f.Value.CombatMode != "hybrid" {
+				t.Fatal(err, f.Value)
+			}
+			continue
+		}
+		if mode == "" {
+			mode = "off"
+		}
+		if err != nil || f.Value.CombatMode != mode || f.Value.EnableAntiVibecoderDash {
+			t.Fatal(err, f.Value)
+		}
+	}
+	for _, path := range []string{"../../logs/bot.json.finals_orig", "../../configs/bot.json"} {
+		legacy := ConfigFile{Path: path}
+		if err := legacy.Reload(); err != nil || legacy.Value.CombatMode != "off" || legacy.Value.EnableAntiVibecoderDash {
+			t.Fatal(path, legacy.Value, err)
+		}
+	}
+}
+
+func TestV18FlagsReloadAndLegacy(t *testing.T) {
+	flags := func(c Config) [6]bool {
+		return [6]bool{c.EnableBallPathSafe, c.EnableStuckSoloRecall, c.EnableRelay, c.EnableRingRelay, c.EnableFogPocketFilter, c.EnableFastRimExit}
+	}
+	off, on := [6]bool{}, [6]bool{true, true, true, true, true, true}
+	if flags(DefaultConfig()) != off || DefaultConfig().RelayRingArc != 320 {
+		t.Fatal("experimental defaults")
+	}
+	f := ConfigFile{Path: filepath.Join(t.TempDir(), "bot.json")}
+	for i, tc := range []struct {
+		wire    string
+		want    [6]bool
+		invalid bool
+	}{
+		{`{"enableBallPathSafe":true,"enableStuckSoloRecall":true,"enableRelay":true,"enableRingRelay":true,"relayRingArc":650,"enableFogPocketFilter":true,"enableFastRimExit":true}`, on, false},
+		{`{"enableRelay": "invalid"}`, on, true},
+		{`{"combatMode":"hybrid"}`, off, false},
+		{`{"enableRelay":true}`, [6]bool{false, false, true}, false},
+		{`{"enableRelay":false}`, off, false},
+	} {
+		if err := os.WriteFile(f.Path, []byte(tc.wire), 0600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Unix(int64(i+1), 0)
+		if err := os.Chtimes(f.Path, at, at); err != nil {
+			t.Fatal(err)
+		}
+		arc := 320
+		if i < 2 {
+			arc = 650
+		}
+		if err := f.Reload(); (err != nil) != tc.invalid || flags(f.Value) != tc.want || f.Value.RelayRingArc != arc {
+			t.Fatal(i, err, flags(f.Value))
+		}
+	}
+	for _, path := range []string{"../../configs/bot.json", "../../logs/bot.json.finals_orig"} {
+		legacy := ConfigFile{Path: path}
+		if err := legacy.Reload(); err != nil || flags(legacy.Value) != off {
+			t.Fatal(path, err)
 		}
 	}
 }

@@ -97,6 +97,32 @@ func projectBall(w *game.World, b ballPose) flight {
 	return f
 }
 
+// Only a direct observation proves a lane. Track association, inferred poses
+// and paths after the first unknown step are deliberately excluded.
+func (t *Tracker) observeBallPaths() {
+	w := &t.World
+	for _, tr := range w.Traps {
+		if tr.Type != "ball" || tr.Facing.Delta() == (game.Point{}) || w.Grid[tr.Position].Kind != game.Floor {
+			continue
+		}
+		f := projectBall(w, ballPose{tr.Position, tr.Facing})
+		if w.BallTrapFree == nil {
+			w.BallTrapFree = make(map[game.Point]bool)
+		}
+		for _, p := range f.path[:f.fogAt] {
+			if w.Grid[p].Kind == game.Floor {
+				t.safe(w.BallTrapFree, p)
+			}
+		}
+	}
+	// Some older snapshots also include visible fixed traps.
+	for _, tr := range w.Traps {
+		if tr.Type == "hatch" || tr.Type == "teleport" {
+			delete(w.BallTrapFree, tr.Position)
+		}
+	}
+}
+
 func advanceBall(w *game.World, b *game.TrackedBall, dt int) {
 	for turn := w.TurnNo - dt; turn < w.TurnNo && b.TTL > 0; turn++ {
 		b.TTL--
@@ -343,6 +369,7 @@ func ProjectDashes(w *game.World) {
 func rememberTrap(w *game.World, p game.Point, kind string, firedTurn int) {
 	// The arena for N+1 reports the last turn's events. A trap that fired
 	// on N becomes active again at the beginning of N+5.
+	delete(w.BallTrapFree, p)
 	delete(w.OwnSafe, p)
 	delete(w.EnemySafe, p)
 	if n, ok := w.TempTrapCaution[p]; ok && n <= firedTurn {
@@ -367,6 +394,7 @@ func (t *Tracker) observeMoveTrap(m game.MoveResult, path []game.Point) {
 		p, n := *m.Position, w.TurnNo-1
 		t.trapStops[mouseTurn{m.MouseID, n}] = p
 		w.TempTrapCaution[p] = n
+		delete(w.BallTrapFree, p)
 		delete(w.OwnSafe, p)
 		delete(w.EnemySafe, p)
 	}
@@ -376,6 +404,7 @@ func (t *Tracker) observeMoveTrap(m game.MoveResult, path []game.Point) {
 	p := path[m.Steps-1]
 	t.teleportEntries[mouseTurn{m.MouseID, w.TurnNo - 1}] = p
 	w.TempTrapCaution[p] = w.TurnNo - 1
+	delete(w.BallTrapFree, p)
 	delete(w.OwnSafe, p)
 	delete(w.EnemySafe, p)
 }

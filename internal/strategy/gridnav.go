@@ -39,6 +39,7 @@ type FlatNav struct {
 	goals                                          []game.Point
 	mouseCells                                     []int
 	activeTraps                                    map[game.Point]bool
+	shortSweeps                                    map[shortSweep]bool
 	fogRefresh                                     []int
 	key, cachedKey                                 waveKey
 	cached                                         bool
@@ -323,8 +324,93 @@ func (n *FlatNav) sync(w *game.World, cfg game.Config) {
 			n.refreshFog(i)
 		}
 	}
+	if newWorld {
+		n.shortSweeps = nil
+	}
+	if cfg.EnablePelotonFix || len(n.shortSweeps) > 0 {
+		n.syncShortSweeps(w, cfg.EnablePelotonFix, full || len(w.DirtyCells) > 0)
+	}
 	n.version = w.GridVersion
 	w.DirtyCells = w.DirtyCells[:0]
+}
+
+// In a full round trip the ball crosses every floor cell, regardless of phase.
+type shortSweep struct {
+	first, step game.Point
+	length      int
+}
+
+func (n *FlatNav) shortSweepAt(p, step game.Point) shortSweep {
+	i := n.index(p)
+	if i < 0 || step == (game.Point{}) || n.cellKind[i] != game.Floor {
+		return shortSweep{}
+	}
+	if step[0] < 0 || step[1] < 0 {
+		step = (game.Point{}).Sub(step)
+	}
+	stride := step[0] + step[1]*n.stride
+	s := shortSweep{p, step, 1}
+	for _, delta := range [...]int{-stride, stride} {
+		j := i + delta
+		for n.cellKind[j] == game.Floor {
+			s.length++
+			if 2*(s.length-1) > game.BallSpeed {
+				return shortSweep{}
+			}
+			if delta < 0 {
+				s.first = s.first.Sub(step)
+			}
+			j += delta
+		}
+		if n.cellKind[j] != game.Wall {
+			return shortSweep{}
+		}
+	}
+	return s
+}
+
+func (n *FlatNav) syncShortSweeps(w *game.World, enabled, changed bool) {
+	if changed || !enabled {
+		for s := range n.shortSweeps {
+			if enabled && n.shortSweepAt(s.first, s.step) == s {
+				continue
+			}
+			delete(n.shortSweeps, s)
+			n.cached = false
+			q := s.first
+			for range s.length {
+				if i := n.index(q); i >= 0 && n.cellKind[i] == game.Floor {
+					n.loadCell(w, q)
+				}
+				q = q.Add(s.step)
+			}
+		}
+	}
+	if !enabled {
+		return
+	}
+	for _, tr := range w.Traps {
+		if tr.Type != "ball" || !tr.Active {
+			continue
+		}
+		s := n.shortSweepAt(tr.Position, tr.Facing.Delta())
+		if s.length > 0 && !n.shortSweeps[s] {
+			if n.shortSweeps == nil {
+				n.shortSweeps = make(map[shortSweep]bool)
+			}
+			n.shortSweeps[s] = true
+			n.cached, changed = false, true
+		}
+	}
+	if changed {
+		for s := range n.shortSweeps {
+			i, stride := n.index(s.first), s.step[0]+s.step[1]*n.stride
+			for range s.length {
+				n.cost[i] = 0
+				i += stride
+			}
+		}
+	}
 }
 
 func (n *FlatNav) pinchInterior(i int) bool {

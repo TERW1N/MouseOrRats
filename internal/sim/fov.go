@@ -16,6 +16,10 @@ type slope struct{ n, d int }
 // Floor centres must be inside the angular interval; the first blocking tile
 // at either edge is itself visible. There is no distance cut-off.
 func (e *Engine) cast(origin point, facing game.Dir, occupied bool, out []point) []point {
+	return e.castTo(origin, facing, occupied, out, e.board.size)
+}
+
+func (e *Engine) castTo(origin point, facing game.Dir, occupied bool, out []point, limit int) []point {
 	out = append(out, origin)
 	for _, dir := range game.Directions {
 		forward, look := dir.Delta(), facing.Delta()
@@ -35,7 +39,7 @@ func (e *Engine) cast(origin point, facing game.Dir, occupied bool, out []point)
 		}
 		var scan func(int, slope, slope)
 		scan = func(depth int, lo, hi slope) {
-			if depth > e.board.size || lo.n*hi.d > hi.n*lo.d {
+			if depth > limit || lo.n*hi.d > hi.n*lo.d {
 				return
 			}
 			// Round the two endpoints to nearest, with ties rounding inward.

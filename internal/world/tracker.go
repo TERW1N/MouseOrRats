@@ -208,22 +208,24 @@ func (t *Tracker) UpdateTimed(s game.Snapshot, now, end time.Time, cfg game.Conf
 	} else if prev.TurnNo+1 != s.TurnNo {
 		t.segmentStart = len(t.arenaTimes)
 	}
+	// Keep the index, not a pointer to the last element, across move processing.
+	// On arm64 Go 1.24.0 can spill a one-past-end address at a GC safe point.
+	frameIndex := len(t.arenaTimes)
 	t.arenaTimes = append(t.arenaTimes, arenaTime{turn: s.TurnNo, at: now, rtt: rtt, mice: s.Mice, accepted: w.LastAccepted})
-	arena := &t.arenaTimes[len(t.arenaTimes)-1]
 	t.observeBagVisits(prev, s)
 	paths := make(map[string][]game.Point)
 	sent := w.LastAccepted
 	recent := sent.RoundID == s.RoundID && sent.TurnNo == s.TurnNo-1
 	if recent {
 		for _, a := range sent.Mice {
-			paths[a.ID] = a.Path
+			paths[a.ID] = a.TravelPath()
 		}
 	}
 	var boundary []game.Point
 	for _, m := range s.Moves {
 		path, accepted := paths[m.MouseID]
 		if m.Reason == "spawn" {
-			arena.denied = append(arena.denied, m.MouseID)
+			t.arenaTimes[frameIndex].denied = append(t.arenaTimes[frameIndex].denied, m.MouseID)
 		}
 		t.observeMoveTrap(m, path)
 		if accepted && prev.TurnNo+1 == s.TurnNo && m.Completed && (m.Alive == nil || *m.Alive) &&
@@ -329,6 +331,11 @@ func (t *Tracker) UpdateTimed(s game.Snapshot, now, end time.Time, cfg game.Conf
 	t.refreshCandidates()
 	t.updateScore()
 	t.updateHazards(s.TurnNo - prev.TurnNo)
+	if cfg.EnableBallPathSafe {
+		t.observeBallPaths()
+	} else {
+		w.BallTrapFree = nil
+	}
 	return logs || len(live) > 0 && prev.RoundID == s.RoundID && prev.TurnNo+1 < s.TurnNo
 }
 
@@ -1126,9 +1133,10 @@ func (t *Tracker) observeBlockedRoom(id, msg string, pos *game.Point, turn int, 
 			return
 		}
 		for _, a := range cmd.Mice {
-			if a.ID == id && len(a.Path) == requested && steps < len(a.Path) &&
-				(steps == 0 || pos == nil || *pos == a.Path[steps-1]) {
-				t.observeSpawn(a.Path[steps])
+			path := a.TravelPath()
+			if a.ID == id && (len(a.Path) == requested || len(path) == requested) && steps < len(path) &&
+				(steps == 0 || pos == nil || *pos == path[steps-1]) {
+				t.observeSpawn(path[steps])
 				return
 			}
 		}

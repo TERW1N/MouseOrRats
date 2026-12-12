@@ -319,6 +319,7 @@ type World struct {
 	BallParking        map[Point]int   // Visible inactive balls, hazardous only at a landing.
 	BallPasses         map[Point][]int // IDs of distinct straight legs crossing a cell.
 	OwnSafe, EnemySafe map[Point]bool
+	BallTrapFree       map[Point]bool // Visible, known sweep. Does not confer protection from the ball.
 	BallDangerSoft     map[Point]bool
 	NextBallSweep      map[Point]bool // Known part of the next turn's sweep from an observed ball.
 	DashNextSoft       map[Point]bool // Opponent can dash after its current cooldown expires.

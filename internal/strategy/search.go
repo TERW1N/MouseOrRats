@@ -12,6 +12,7 @@ func (n *FlatNav) mouseStep(s game.MouseSteps, from, to game.Point, id int, cros
 }
 
 type localSearch struct {
+	strictRelay            bool
 	center                 game.Point
 	sharedSoft             map[game.Point]bool
 	localDist, localParent [localSize]int32
@@ -68,6 +69,18 @@ func (s *localSearch) path(p game.Point, speed int) []game.Point {
 // Fog may be an endpoint of the tree, never an interior vertex. Reservations
 // belong to endpoints of commands and do not constrain the search tree.
 func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft bool, entryPenalty ...int) {
+	s.buildTree(n, m, limit, fog, avoidSoft, false, entryPenalty...)
+}
+
+// A dash uses the same bounded BFS, with strict hazards over its entire
+// reach (including the steps beyond walking speed).
+func (s *localSearch) buildTree(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft, dash bool, entryPenalty ...int) {
+	s.buildFiltered(n, m, limit, fog, avoidSoft, dash, nil, entryPenalty...)
+}
+
+// A non-nil prefix map restricts this one tree to verified allied footsteps.
+// Reservations remain landing-only, even through a narrow occupied passage.
+func (s *localSearch) buildFiltered(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft, dash bool, onlyOwnSafe map[game.Point]bool, entryPenalty ...int) {
 	s.center, s.count = m.Position, 1
 	s.localGen++
 	if s.localGen == 0 {
@@ -109,7 +122,19 @@ func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft 
 			if !n.mouseStep(movement, p, q, to, s.crossed[i]) || !fog && n.cellKind[to] == game.Unknown {
 				continue
 			}
-			if hazards {
+			if onlyOwnSafe != nil {
+				if _, known := w.TrapsKnown[q]; known || !w.OwnSafe[q] && !onlyOwnSafe[q] || w.BallDangerHard[q] > 0 || w.BallDangerSoft[q] {
+					continue
+				}
+			}
+			if s.strictRelay && relayObstacle(w, q) {
+				continue
+			}
+			if dash {
+				if !w.DashCellSafe(m, q) {
+					continue
+				}
+			} else if hazards {
 				// A way around a sweep must clear it along the whole detour.
 				// Otherwise each replanning step can turn back toward the same
 				// blocked corridor as soon as the ball is beyond one move.

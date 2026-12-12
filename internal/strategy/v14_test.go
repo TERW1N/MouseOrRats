@@ -490,17 +490,97 @@ func TestMaskedBagDetourConditions(t *testing.T) {
 	}
 }
 
-func BenchmarkFullTickSevenMice911(b *testing.B)           { benchmarkSeven(b, 5, true, true, false) }
-func BenchmarkFullTickSevenMice911Speed8(b *testing.B)     { benchmarkSeven(b, 8, true, true, false) }
-func BenchmarkPlanSevenMice911(b *testing.B)               { benchmarkSeven(b, 5, false, false, false) }
-func BenchmarkChangingMapSevenMiceEnemies911(b *testing.B) { benchmarkSeven(b, 5, true, false, false) }
-func BenchmarkPinchFallbackSevenMice911(b *testing.B)      { benchmarkSeven(b, 5, false, false, true) }
+func BenchmarkFullTickSevenMice911(b *testing.B) {
+	benchmarkSeven(b, 5, true, true, false, game.CombatOff, nil, sevenBase)
+}
+func BenchmarkFullTickSevenMice911Speed8(b *testing.B) {
+	b.Run("Peloton-hybrid", func(b *testing.B) { benchmarkSeven(b, 8, true, true, false, game.CombatHybrid, nil, sevenPeloton) })
+	b.Run("A3-hybrid", func(b *testing.B) { benchmarkSeven(b, 8, true, true, false, game.CombatHybrid, nil, sevenA3) })
+	b.Run("V18-all-hybrid", func(b *testing.B) { benchmarkSeven(b, 8, true, true, false, game.CombatHybrid, nil, sevenAll) })
+	for _, mode := range []string{game.CombatOff, game.CombatHybrid, game.CombatRingHunter} {
+		b.Run(mode, func(b *testing.B) { benchmarkSeven(b, 8, true, true, false, mode, nil, sevenBase) })
+	}
+	// Keep actual personal visibility, equipment, cooldowns, directions and
+	// walls from the 823 arena. Exercise them on the same changing 911 field.
+	f, err := os.Open("../../logs/18561-68a7eb_20261212T110732.181663000Z.jsonl")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer f.Close()
+	dec := json.NewDecoder(f)
+	var live game.Snapshot
+	for {
+		var frame struct {
+			Kind    string
+			TurnNo  int
+			RawResp json.RawMessage
+		}
+		if err := dec.Decode(&frame); err != nil {
+			b.Fatal(err)
+		}
+		if frame.Kind == "arena" && frame.TurnNo == 710 {
+			if err := json.Unmarshal(frame.RawResp, &live); err != nil {
+				b.Fatal(err)
+			}
+			break
+		}
+	}
+	if len(live.Mice) != 7 || len(live.Enemy) != 13 {
+		b.Fatal("incomplete 18561 T710")
+	}
+	b.Run("18561-T710/A3-hybrid", func(b *testing.B) { benchmarkSeven(b, 8, true, false, false, game.CombatHybrid, &live, sevenA3) })
+	b.Run("18561-T710/Peloton-hybrid", func(b *testing.B) { benchmarkSeven(b, 8, true, false, false, game.CombatHybrid, &live, sevenPeloton) })
+	for _, mode := range []string{game.CombatHybrid, game.CombatRingHunter} {
+		b.Run("18561-T710/"+mode, func(b *testing.B) { benchmarkSeven(b, 8, true, false, false, mode, &live, sevenBase) })
+	}
+}
+func BenchmarkPlanSevenMice911(b *testing.B) {
+	benchmarkSeven(b, 5, false, false, false, game.CombatOff, nil, sevenBase)
+}
+func BenchmarkChangingMapSevenMiceEnemies911(b *testing.B) {
+	benchmarkSeven(b, 5, true, false, false, game.CombatOff, nil, sevenBase)
+}
+func BenchmarkPinchFallbackSevenMice911(b *testing.B) {
+	benchmarkSeven(b, 5, false, false, true, game.CombatOff, nil, sevenBase)
+}
+
+type sevenVariant uint8
+
+const (
+	sevenBase sevenVariant = iota
+	sevenAll
+	sevenA3
+	sevenPeloton
+)
 
 // Prime the tracker with historical corridors. Each timed turn supplies only
 // the seven current views, revises topology and passes through the live stack.
-func benchmarkSeven(b *testing.B, baseSpeed int, enemies, moving, pinch bool) {
+func benchmarkSeven(b *testing.B, baseSpeed int, enemies, moving, pinch bool, mode string, recorded *game.Snapshot, variant sevenVariant) {
 	starts := []p{{529, 891}, {96, 713}, {507, 16}, {894, 508}, {160, 126}, {111, 208}, {685, 769}}
 	cfg := game.DefaultConfig()
+	if baseSpeed == 8 {
+		f := game.ConfigFile{Path: "../../configs/bot.json"}
+		if err := f.Reload(); err != nil {
+			b.Fatal(err)
+		}
+		cfg = f.Value
+		cfg.CombatMode = mode
+	}
+	// Keep starts and visibility identical to the hybrid control.
+	cfg.EnablePelotonFix = variant == sevenPeloton
+	if variant == sevenA3 || variant == sevenPeloton {
+		cfg.EnableBallPathSafe, cfg.EnableStuckSoloRecall, cfg.EnableRelay = false, false, false
+		cfg.EnableRingRelay, cfg.EnableFogPocketFilter, cfg.EnableFastRimExit = false, variant == sevenA3, false
+	}
+	active := variant == sevenAll
+	if active {
+		cfg.EnableBallPathSafe, cfg.EnableStuckSoloRecall, cfg.EnableRelay = true, true, true
+		cfg.EnableRingRelay, cfg.EnableFogPocketFilter, cfg.EnableFastRimExit = true, true, true
+		// Start the three runners on the x%53 == 0 shaft. At x=18 the
+		// best frontier is too far for a pair on the first timed tick.
+		starts[0], starts[1], starts[2] = p{53, 451}, p{53, 454}, p{53, 457}
+	}
+	strikes := 0
 	s := game.Snapshot{Size: &[2]int{911, 911}, RoundID: "bench-seven", TurnNo: 100}
 	var visible []p
 	for i, q := range starts {
@@ -510,6 +590,9 @@ func benchmarkSeven(b *testing.B, baseSpeed int, enemies, moving, pinch bool) {
 			mouse.Equipment.Boots = i % 2
 		}
 		mouse.Speed = baseSpeed + 2*mouse.Equipment.Boots
+		if active && i < 3 {
+			mouse.ImmunityTurns = 5
+		}
 		s.Mice = append(s.Mice, mouse)
 		for dx := -6; dx <= 6; dx++ {
 			for dy := -6; dy <= 6; dy++ {
@@ -524,7 +607,7 @@ func benchmarkSeven(b *testing.B, baseSpeed int, enemies, moving, pinch bool) {
 				enemy.Pocket.Cheese = (i / 2) % 2
 				enemy.DashCooldown = 0
 			}
-			s.Enemy = append(s.Enemy, game.EnemyMouse{Mouse: enemy})
+			s.Enemy = append(s.Enemy, game.EnemyMouse{Mouse: enemy, TeamID: "rival", SeenBy: []string{mouse.ID}})
 		}
 	}
 	if pinch {
@@ -546,6 +629,21 @@ func benchmarkSeven(b *testing.B, baseSpeed int, enemies, moving, pinch bool) {
 				} else if y%49 == 2 && x%19 < 12 {
 					s.Walls = append(s.Walls, p{x, y})
 				}
+			}
+		}
+	}
+	if recorded != nil {
+		corridors, walls := s.Cells, s.Walls
+		s = *recorded
+		s.Size = &[2]int{911, 911}
+		visible = s.Cells
+		s.Cells = corridors
+		s.Walls = append(walls, s.Walls...)
+	}
+	if active {
+		for x := 18; x <= 255; x++ {
+			for y := 451; y <= 457; y++ {
+				s.Cells = append(s.Cells, p{x, y})
 			}
 		}
 	}
@@ -572,8 +670,10 @@ func benchmarkSeven(b *testing.B, baseSpeed int, enemies, moving, pinch bool) {
 		} else {
 			s.Cells = append(s.Cells, change)
 		}
-		for j := range s.Enemy {
-			s.Enemy[j].Facing = game.Directions[(i+j)%4]
+		if recorded == nil {
+			for j := range s.Enemy {
+				s.Enemy[j].Facing = game.Directions[(i+j)%4]
+			}
 		}
 		if moving {
 			for j, q := range starts {
@@ -587,12 +687,27 @@ func benchmarkSeven(b *testing.B, baseSpeed int, enemies, moving, pinch bool) {
 		if len(d.Mice) != 7 || len(notes) > 0 || pinch && !pl.nav.relaxedPinch {
 			b.Fatal("incomplete or invalid tick", len(d.Mice), notes, pl.nav.relaxedPinch)
 		}
+		for _, a := range clean.Mice {
+			if a.Target != "" {
+				strikes++
+			}
+		}
 		tr.Remember(clean.Command)
 	}
 	if pinch && pl.nav.continuations != uint64(b.N) {
 		b.Fatalf("%d pinch continuations in %d ticks", pl.nav.continuations, b.N)
 	}
-	if pl.nav.gen != uint32(b.N) {
+	if active && pl.RelayStats().Direct == 0 {
+		b.Fatal("no active relay")
+	}
+	if active {
+		b.ReportMetric(float64(pl.RelayStats().Direct)/float64(b.N), "relays/op")
+	}
+	if mode != game.CombatOff && strikes == 0 {
+		b.Fatal("no attack exercised")
+	}
+	b.ReportMetric(float64(strikes)/float64(b.N), "dashes/op")
+	if mode != game.CombatRingHunter && pl.nav.gen != uint32(b.N) {
 		b.Fatalf("expected one field per topology revision, got %d waves in %d ticks", pl.nav.gen, b.N)
 	}
 	b.ReportMetric(float64(pl.nav.waveVisits)/float64(b.N), "wave-cells/op")

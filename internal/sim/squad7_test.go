@@ -15,7 +15,8 @@ import (
 // Fixed commands deliberately exclude planner deadlines and timing. These
 // hashes cover every team view before/after each Step (including outcomes),
 // and stats/logs. Seed 42, four turns on a 151-wide map. Baselines are
-// 75eb15e for five mice and 2a728ea for the original seven-mouse profile.
+// 75eb15e for five mice, 2a728ea for the original seven-mouse profile
+// and 6ed2fac for speed 8.
 func TestSquad7LegacyBytes(t *testing.T) {
 	for _, tc := range []struct {
 		profile string
@@ -27,6 +28,7 @@ func TestSquad7LegacyBytes(t *testing.T) {
 		{"live-hard", 5, "8cc3a3e37f4b141a0155a41d801662864ec1241e9849fd74c52f33c15f442f9b"},
 		{"live-finals", 5, "f05eca87e21047514acd3e87adcab7f626a9f5437874392f4eb20d6aff5917f9"},
 		{ProfileFinals7, 7, "d7f19026eb81ef237fd1bf40d82d9b6b5a3156ed0a321ff776bf229f8ae85996"},
+		{ProfileFinals7S8, 7, "f6c5e888c4d4d802fbc7528cdd8f0dcd4a31c9e8412b0074196fd385185bb2f8"},
 	} {
 		o := ProfileDefaults(tc.profile)
 		o.Diameter, o.Teams, o.Seed = 151, 5, 42

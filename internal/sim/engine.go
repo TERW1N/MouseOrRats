@@ -45,8 +45,12 @@ type Stats struct {
 	EnemyLossesHigh                                                                                   int     `json:",omitempty"`
 	MinDist                                                                                           float64 `json:",omitempty"`
 
-	Finals *FinalsMetrics `json:",omitempty"`
+	Finals   *FinalsMetrics `json:",omitempty"`
+	Triggers *TrapTriggers  `json:",omitempty"`
 }
+
+// TrapTriggers counts contacts, including cap absorption and nonlethal hits.
+type TrapTriggers struct{ Hatch, Teleport, Ball int }
 
 func (s Stats) lost() int { l := s.Losses; return l.Hatch + l.Ball + l.Enemy + l.Spawn + l.Recall }
 
@@ -91,10 +95,12 @@ type Engine struct {
 	initialSpawns, resources *rand.Rand
 	pending                  [3]int
 	ballForecast             ballForecast
+	freeRooms                []int
+	freeTurn                 int
 }
 
 // NewEngine starts one seeded round. Team indices match the CLI order: our
-// bots first and then the three repeating rival archetypes. Step accepts one
+// bots first and then the profile's rival archetypes. Step accepts one
 // command per team in the same order, with IDs and turn from Snapshot.
 func NewEngine(o Options, ourTeams int, overlay *Overlay) (*Engine, error) {
 	if err := o.validate(ourTeams); err != nil {
@@ -122,6 +128,9 @@ func newEngine(a *arena, seed int64, turns int, names []string, our int, rules R
 		e.teams[i].Name = name
 		if a.finals {
 			e.teams[i].Finals = new(FinalsMetrics)
+		}
+		if a.real != nil {
+			e.teams[i].Triggers = new(TrapTriggers)
 		}
 		if a.hard {
 			e.teams[i].MinDist = -1
@@ -154,16 +163,22 @@ func (e *Engine) baseDash() int {
 
 func (e *Engine) spawnTeam(ti, turn int) {
 	var free []int
-	for j, r := range e.board.rooms {
-		empty := true
-		for _, p := range r.spawnCells() {
-			if _, used := e.occ[p]; used {
-				empty = false
-				break
+	// A wave of real-profile respawns samples rooms without replacement.
+	// Scan the perimeter once per wave, preserving legacy draw order elsewhere.
+	if e.board.real != nil && e.freeTurn == turn {
+		free = e.freeRooms
+	} else {
+		for j, r := range e.board.rooms {
+			empty := true
+			for _, p := range r.spawnCells() {
+				if _, used := e.occ[p]; used {
+					empty = false
+					break
+				}
 			}
-		}
-		if empty {
-			free = append(free, j)
+			if empty {
+				free = append(free, j)
+			}
 		}
 	}
 	if len(free) == 0 {
@@ -173,7 +188,12 @@ func (e *Engine) spawnTeam(ti, turn int) {
 	if turn == 1 {
 		rng = e.initialSpawns
 	}
-	r := e.board.rooms[free[rng.IntN(len(free))]]
+	k := rng.IntN(len(free))
+	r := e.board.rooms[free[k]]
+	if e.board.real != nil {
+		free[k] = free[len(free)-1]
+		e.freeRooms, e.freeTurn = free[:len(free)-1], turn
+	}
 	cells := r.placementCells()
 	if e.board.hard {
 		cells = slices.Clone(cells)
@@ -361,6 +381,13 @@ func (e *Engine) fire(i int, plan *intent) {
 		t.ActiveAgainTurn = e.turn + 5
 	}
 	e.board.traps[p] = t
+	if hits := e.teams[u.team].Triggers; hits != nil {
+		if t.Type == "teleport" {
+			hits.Teleport++
+		} else {
+			hits.Hatch++
+		}
+	}
 	plan.stopped = true
 	if !e.rules.OmitStaticTrapEvents {
 		team := &e.teams[u.team]

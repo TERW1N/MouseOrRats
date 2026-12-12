@@ -1,6 +1,10 @@
 package strategy
 
-import "datsescape/internal/game"
+import (
+	"maps"
+
+	"datsescape/internal/game"
+)
 
 // The optimistic FlatNav wave can send a courier back towards an undiscovered
 // shortcut. Maintain exact known-floor walking distances to the confirmed exit
@@ -11,11 +15,17 @@ type bankNavigation struct {
 	distance      map[game.Point]int
 	queue         []game.Point
 	head, updated int
+	shortSweeps   map[shortSweep]bool
 }
 
-func (b *bankNavigation) update(w *game.World) {
+func (b *bankNavigation) update(w *game.World, n *FlatNav) {
 	root := w.Confirmed[0]
-	if b.round != w.RoundID || b.distance == nil || root != b.origin || b.head == len(b.queue) && w.TurnNo-b.updated >= 36 {
+	// A changed sweep can invalidate even the unprocessed tail of this BFS.
+	maskChanged := !maps.Equal(b.shortSweeps, n.shortSweeps)
+	if maskChanged {
+		b.shortSweeps = maps.Clone(n.shortSweeps)
+	}
+	if maskChanged || b.round != w.RoundID || b.distance == nil || root != b.origin || b.head == len(b.queue) && w.TurnNo-b.updated >= 36 {
 		if b.distance == nil {
 			b.distance = make(map[game.Point]int)
 		}
@@ -39,6 +49,9 @@ func (b *bankNavigation) update(w *game.World) {
 			if kind != game.Floor && kind != game.ExitCandidate && kind != game.ExitConfirmed || w.CautionAt(q) {
 				continue
 			}
+			if len(n.shortSweeps) > 0 && kind == game.Floor && !n.passable(n.index(q)) {
+				continue
+			}
 			if trap, ok := w.TrapsKnown[q]; ok && w.TurnNo+1 >= trap.ActiveAgainTurn {
 				continue
 			}
@@ -59,7 +72,7 @@ func (d *dispatch) recoverBankRoute(b *bankNavigation) {
 			continue
 		}
 		if !updated {
-			b.update(d.w)
+			b.update(d.w, d.nav)
 			updated = true
 		}
 		start := b.distance[m.Position]

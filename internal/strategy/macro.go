@@ -629,7 +629,7 @@ func (d *dispatch) assignMacro(searches *[2]macroSearch, started time.Time, ctx 
 		for i := range d.jobs {
 			j := &d.jobs[i]
 			if j.mode != "" || j.spawn || j.mouse.Speed <= 0 || leader == j || d.localExitRoute(j) ||
-				len(d.jobs) > 1 && !macroScoutEligible(j.mouse) {
+				len(d.jobs) > 1 && (!macroScoutEligible(j.mouse) || d.cfg.EnablePelotonFix && !scout(j.mouse)) {
 				continue
 			}
 			score := radial(j.mouse.Position, d.nav.center) + float64(8*j.mouse.Pocket.Coins-
@@ -659,6 +659,9 @@ func (d *dispatch) assignMacro(searches *[2]macroSearch, started time.Time, ctx 
 					continue
 				}
 				score := radial(j.mouse.Position, d.nav.center)
+				if d.cfg.EnablePelotonFix {
+					score += float64(j.mouse.Pocket.Coins * (d.nav.width + d.nav.height))
+				}
 				if best == nil || score < bestScore {
 					best, bestScore = j, score
 				}
