@@ -21,9 +21,9 @@
     "frontier": 5, "centerProgress": 0.35
   },
   "surveyWeights": {
-    "coins": 15, "cheese": 9, "bag": 45,
-    "boots": 76, "belt": 40, "armor": 17, "cap": 12,
-    "frontier": 4, "centerProgress": 0.16
+    "coins": 15, "cheese": 14, "bag": 18,
+    "boots": 42, "belt": 22, "armor": 17, "cap": 18,
+    "frontier": 4, "centerProgress": 0.42
   },
   "bankWeights": {
     "coins": 32, "cheese": 30, "bag": 45,
