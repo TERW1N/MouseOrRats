@@ -42,6 +42,14 @@ func (n *neighborhood) slot(p point) int {
 	return (d[1]+localReach)*localSide + d[0] + localReach
 }
 func (n *neighborhood) search(a *arena, from point, limit, rotation int, danger *dangerField) {
+	n.searchWhere(from, limit, rotation, func(p, q point) bool {
+		return a.open(q) && (a.spawn(q) == 0 || a.spawn(p) == a.spawn(q)) && !danger.has(a.index(q))
+	})
+}
+
+// searchWhere bounds the search to localReach steps. The caller supplies
+// passability: legacy rivals use true terrain, finals use their own memory.
+func (n *neighborhood) searchWhere(from point, limit, rotation int, passable func(point, point) bool) {
 	n.origin = from
 	n.gen++
 	if n.gen == 0 {
@@ -63,7 +71,7 @@ func (n *neighborhood) search(a *arena, from point, limit, rotation int, danger 
 			d := game.Directions[(k+rotation)%4].Delta()
 			q := p.Add(d)
 			j := id + d[0] + localSide*d[1]
-			if n.seen[j] == n.gen || !a.open(q) || a.spawn(q) != 0 && a.spawn(p) != a.spawn(q) || danger.has(a.index(q)) {
+			if n.seen[j] == n.gen || !passable(p, q) {
 				continue
 			}
 			n.seen[j] = n.gen

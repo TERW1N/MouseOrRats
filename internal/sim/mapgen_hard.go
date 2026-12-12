@@ -308,7 +308,9 @@ func (a *arena) makeHardRooms(teams int, offset float64, firstShape int, o *Over
 			for d := -depth; d <= 1; d++ {
 				for k := -width/2 - 1; k <= width/2+1; k++ {
 					p := at(d, k)
-					if !a.inside(p) || o.known(p) || reserved[a.index(p)] || a.open(p) {
+					// A recorded trap can lack a corresponding floor sighting.
+					// Don't overwrite it with a synthetic room or a sealed wall.
+					if !a.inside(p) || o.known(p) || (a.finals && o != nil && o.traps[p] != "") || reserved[a.index(p)] || a.open(p) {
 						valid = false
 						continue
 					}
@@ -317,7 +319,9 @@ func (a *arena) makeHardRooms(teams int, offset float64, firstShape int, o *Over
 					}
 				}
 			}
-			if !valid || o.nearHazard(mid, at) {
+			// The finals margin applies to generated hatches only. Recorded
+			// hazards near a room are evidence, not a reason to clear the area.
+			if !valid || !a.finals && o.nearHazard(mid, at) {
 				continue
 			}
 			if shape == hardRoomStaggered {

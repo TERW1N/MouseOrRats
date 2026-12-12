@@ -25,11 +25,14 @@ func value(p *float64) string {
 	}
 	return strconv.FormatFloat(*p, 'f', 3, 64)
 }
-func table(out io.Writer, rows []sim.Row, hard bool) error {
+func table(out io.Writer, rows []sim.Row, hard, finals bool) error {
 	w := tabwriter.NewWriter(out, 0, 1, 2, ' ', 0)
 	fmt.Fprint(w, "Rank	Team	Score	TP	Net/100	Delivery	AvgTrip	Kills	Loss(H/B/E/S/R)	Invalid	Evacs	WallStops	DeliveredCoins")
 	if hard {
 		fmt.Fprint(w, "	FirstExitTurn	MinDist	Explored	EnemyLosses(0-1/2+)")
+	}
+	if finals {
+		fmt.Fprint(w, "\tEnemyDeaths(Edge/Middle/Center)\tGrossCoinDrops(Ball/Hatch/Enemy)")
 	}
 	fmt.Fprintln(w)
 	for _, r := range rows {
@@ -47,6 +50,13 @@ func table(out io.Writer, rows []sim.Row, hard bool) error {
 				dist = strconv.FormatFloat(r.MinDist, 'f', 2, 64)
 			}
 			fmt.Fprintf(w, "\t%s\t%s\t%s\t%d/%d", exit, dist, explored, r.EnemyLossesLow, r.EnemyLossesHigh)
+		}
+		if finals {
+			f := sim.FinalsMetrics{}
+			if r.Finals != nil {
+				f = *r.Finals
+			}
+			fmt.Fprintf(w, "\t%d/%d/%d\t%d/%d/%d", f.EnemyDeathsEdge, f.EnemyDeathsMiddle, f.EnemyDeathsCenter, f.GrossCoinsDroppedBall, f.GrossCoinsDroppedHatch, f.GrossCoinsDroppedEnemy)
 		}
 		fmt.Fprintln(w)
 	}
@@ -66,7 +76,8 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	o := sim.Defaults()
 	fs := flag.NewFlagSet("sim", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&o.Profile, "profile", o.Profile, "map and rules profile: default, live or live-hard")
+	fs.StringVar(&o.Profile, "profile", o.Profile, "map and rules profile: default, live, live-hard or live-finals")
+	fs.IntVar(&o.FinalsMirrors, "mirror", 0, "number of opposing clones of our-0 (live-finals only)")
 	fs.StringVar(&o.Strategy, "strategy", o.Strategy, "our-0 stack: v11 or v12")
 	fs.BoolVar(&o.MeasureTurns, "timing", true, "measure elapsed time of each complete simulator turn")
 	fs.IntVar(&o.Diameter, "diameter", o.Diameter, "odd board diameter")
@@ -90,8 +101,8 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	fs.Float64Var(&d.Hatch, "hatch-density", d.Hatch, "hatches per eligible cell")
 	fs.Float64Var(&d.Teleport, "teleport-density", d.Teleport, "teleports per eligible cell")
 	fs.Float64Var(&d.Ball, "ball-density", d.Ball, "balls per eligible cell")
-	fs.Float64Var(&d.Coin, "coin-density", d.Coin, "peripheral coins per cell")
-	fs.Float64Var(&d.Cheese, "cheese-density", d.Cheese, "peripheral cheese per cell")
+	fs.Float64Var(&d.Coin, "coin-density", d.Coin, "base coin probability per eligible cell (live-finals scales the periphery)")
+	fs.Float64Var(&d.Cheese, "cheese-density", d.Cheese, "base cheese probability per eligible cell (live-finals scales the periphery)")
 	fs.Float64Var(&d.Gear, "gear-density", d.Gear, "equipment bags per cell")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -120,9 +131,14 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if *mapRound != "" && !explicit["map-turn"] {
 		return fmt.Errorf("-map-round requires -map-turn")
 	}
-	hard := o.Profile == "live-hard"
+
+	finals := o.Profile == "live-finals"
+	hard := o.Profile == "live-hard" || finals
+	if explicit["mirror"] && !finals {
+		return fmt.Errorf("-mirror requires -profile live-finals")
+	}
 	if hard && *mapPath != "" && !explicit["map-turn"] {
-		return fmt.Errorf("live-hard requires -map-turn when using -map-jsonl to avoid future observations")
+		return fmt.Errorf("%s requires -map-turn when using -map-jsonl to avoid future observations", o.Profile)
 	}
 	if !explicit["ball-disarm-turns"] {
 		o.Rules.BallDisarmTurns = preset.Rules.BallDisarmTurns
@@ -199,10 +215,13 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if hard {
 		fmt.Fprintln(out, "FirstExitTurn and Explored are measured only for our-*; EnemyLosses buckets use the lost mouse's carried coins (0-1 / 2+).")
 	}
+	if finals {
+		fmt.Fprintln(out, "EnemyDeaths zones: edge >= R-100, center <= 35 (center takes priority), otherwise middle. GrossCoinDrops includes coins that may be recovered and counted again after another drop.")
+	}
 	var allTimes []time.Duration
 	for _, r := range result.Rounds {
 		fmt.Fprintf(out, "Seed %d, diameter %d, %d turns\n", r.Seed, o.Diameter, o.Turns)
-		if err := table(out, r.Rows, hard); err != nil {
+		if err := table(out, r.Rows, hard, finals); err != nil {
 			return err
 		}
 		if err := timing(out, r.TurnTimes); err != nil {
@@ -212,7 +231,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	}
 	if len(result.Rounds) > 1 {
 		fmt.Fprintln(out, "Tournament")
-		if err := table(out, result.Overall, hard); err != nil {
+		if err := table(out, result.Overall, hard, finals); err != nil {
 			return err
 		}
 		return timing(out, allTimes)

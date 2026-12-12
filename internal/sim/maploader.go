@@ -235,17 +235,17 @@ func (o *Overlay) applyItems(a *arena, r *rand.Rand) {
 		}
 		for _, b := range c.bags {
 			bagItem := bag{owner: -1, Inventory: game.Inventory{Pocket: game.Pocket{Coins: b.Coins, Cheese: b.Cheese}, Equipment: game.Equipment{Boots: b.Boots, Belt: b.Belt, Armor: b.Armor}}}
-			if o.anchorVisible != nil {
+			if o.anchorVisible != nil || a.finals {
 				bagItem.Cap = b.Cap
-				if bagItem.Inventory != (game.Inventory{}) {
+				if !a.finals && bagItem.Inventory != (game.Inventory{}) {
 					// The recording's own perspective maps to our-0.
 					// Disclose proven contents only to that synthetic team.
 					bagItem.owner = 0
 				}
 			}
 			// Preserve the fact a bag was visible, but not masked contents.
-			// Legacy overlays historically randomized such contents.
-			if bagItem.Inventory == (game.Inventory{}) && o.anchorVisible == nil {
+			// Only non-anchor overlays in legacy profiles randomize them.
+			if !a.finals && bagItem.Inventory == (game.Inventory{}) && o.anchorVisible == nil {
 				bagItem = gearBag(r)
 			}
 			a.bags[p] = append(a.bags[p], bagItem)

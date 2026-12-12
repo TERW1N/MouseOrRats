@@ -25,6 +25,7 @@ type Options struct {
 	Densities                               Densities
 	MeasureTurns                            bool
 	RecordTeam                              string
+	FinalsMirrors                           int // Opponent slots using independent copies of the first planner.
 }
 
 func Defaults() Options {
@@ -42,7 +43,7 @@ func ProfileDefaults(profile string) Options {
 		o.Densities.Coin = 0.005 / 24
 		o.Densities.Hatch, o.Densities.Teleport = 0.012, 0.0055
 	}
-	if profile == "live-hard" {
+	if profile == "live-hard" || profile == "live-finals" {
 		o.Diameter, o.Teams, o.Rounds = 823, 70, 4
 		o.Rules.BallDisarmTurns = 0
 		o.Densities.Cheese, o.Densities.Coin = 0.0065, 0.005
@@ -52,7 +53,7 @@ func ProfileDefaults(profile string) Options {
 }
 
 func (o Options) validate(botCount int) error {
-	if o.Profile != "default" && o.Profile != "live" && o.Profile != "live-hard" {
+	if o.Profile != "default" && o.Profile != "live" && o.Profile != "live-hard" && o.Profile != "live-finals" {
 		return fmt.Errorf("unknown map profile %q", o.Profile)
 	}
 	if o.Strategy != "v11" && o.Strategy != "v12" {
@@ -63,6 +64,9 @@ func (o Options) validate(botCount int) error {
 	}
 	if botCount < 1 || botCount > 2 || o.Teams < botCount || o.Turns < 1 || o.Rounds < 1 || o.Workers < 1 {
 		return fmt.Errorf("require 1–2 configs, at least as many teams, and positive turns, rounds and workers")
+	}
+	if o.FinalsMirrors < 0 || o.FinalsMirrors > o.Teams-botCount || o.FinalsMirrors > 0 && o.Profile != "live-finals" {
+		return fmt.Errorf("mirrors require live-finals and must fit the %d opponent slots", o.Teams-botCount)
 	}
 	if o.Rules.BallDisarmTurns < 0 {
 		return fmt.Errorf("ball disarm turns must be nonnegative")
@@ -98,6 +102,15 @@ func isRimHunter(rival int) bool { return rival%5 == 0 }
 
 func profileTeamNames(o Options, ours int) []string {
 	names := teamNames(o.Teams, ours)
+	if o.Profile == "live-finals" {
+		for i := range o.FinalsMirrors {
+			names[ours+i] = fmt.Sprintf("mirror-%d", i)
+		}
+		first := ours + o.FinalsMirrors
+		for i := range names[first:] {
+			names[first+i] = fmt.Sprintf("%s-%d", finalsRoles[i%len(finalsRoles)], i/len(finalsRoles))
+		}
+	}
 	if o.Profile == "live-hard" {
 		for i := ours; i < len(names); i++ {
 			if j := i - ours; isRimHunter(j) {
@@ -174,6 +187,12 @@ func (s *Stats) add(v Stats) {
 	s.Losses.Enemy += v.Losses.Enemy
 	s.Losses.Spawn += v.Losses.Spawn
 	s.Losses.Recall += v.Losses.Recall
+	if v.Finals != nil {
+		if s.Finals == nil {
+			s.Finals = new(FinalsMetrics)
+		}
+		s.Finals.Add(*v.Finals)
+	}
 }
 
 // Independent seeds have no common discovery history. Report the earliest
@@ -194,6 +213,8 @@ type match struct {
 	engine      *Engine
 	bots        []bot
 	rivals      []rival
+	mirrors     []bot
+	finals      []finalsRival
 	commands    []game.Command
 	recordIndex int
 	encoder     *json.Encoder
@@ -204,12 +225,33 @@ func newMatch(o Options, configs []game.Config, overlay *Overlay, recordIndex in
 	if err != nil {
 		return nil, err
 	}
-	m := &match{engine: e, bots: make([]bot, len(configs)), rivals: make([]rival, o.Teams-len(configs)), commands: make([]game.Command, o.Teams), recordIndex: recordIndex}
+	m := &match{engine: e, bots: make([]bot, len(configs)), commands: make([]game.Command, o.Teams), recordIndex: recordIndex}
 	for i, cfg := range configs {
 		m.bots[i].cfg = boardConfig(cfg, o.Diameter)
 		if i == 0 && o.Strategy == "v11" {
 			m.bots[i].control = new(controlBot)
 		}
+	}
+	opponents := o.Teams - len(configs)
+	if o.Profile == "live-finals" {
+		m.mirrors = make([]bot, o.FinalsMirrors)
+		for i := range m.mirrors {
+			m.mirrors[i].cfg = boardConfig(configs[0], o.Diameter)
+			if o.Strategy == "v11" {
+				m.mirrors[i].control = new(controlBot)
+			}
+		}
+		m.finals = make([]finalsRival, opponents-len(m.mirrors))
+		for i := range m.finals {
+			m.finals[i].kind = i % len(finalsRoles)
+			if m.finals[i].kind == centerPack {
+				cfg := boardConfig(game.DefaultConfig(), o.Diameter)
+				cfg.EnableRecall = false
+				m.finals[i].navigator = &bot{cfg: cfg}
+			}
+		}
+	} else {
+		m.rivals = make([]rival, opponents)
 	}
 	for i := range m.rivals {
 		m.rivals[i].kind = i % len(archetypes)
@@ -237,15 +279,36 @@ func (m *match) step(ctx context.Context) error {
 		var d game.TickDecision
 		var notes []string
 		var b *bot
+		var pack *finalsRival
 		var logs bool
-		if ti < len(m.bots) {
-			s = e.Snapshot(ti)
+		switch j := ti - len(m.bots); {
+		case j < 0:
 			b = &m.bots[ti]
-			d, notes, logs = b.decide(ctx, e, ti, s)
-		} else {
+		case j < len(m.mirrors):
+			b = &m.mirrors[j]
+		case len(m.finals) != 0:
+			r := &m.finals[j-len(m.mirrors)]
+			if r.navigator != nil {
+				b, pack = r.navigator, r
+			} else {
+				s = e.Snapshot(ti)
+				d.Command = r.decide(s, nil)
+			}
+		default:
 			d.Command = m.rivals[ti-len(m.bots)].decide(e, ti, f)
 			if ti == m.recordIndex {
 				s = e.Snapshot(ti)
+			}
+		}
+		if b != nil {
+			s = e.Snapshot(ti)
+			d, notes, logs = b.decide(ctx, e, ti, s)
+			if pack != nil {
+				d.Command = pack.decide(s, &d.Command)
+				// Keep only the executed decision in memory and in the
+				// recording, not the navigator's provisional objectives.
+				b.tracker.Remember(d.Command)
+				d.Goals, notes = nil, nil
 			}
 		}
 		m.commands[ti] = d.Command
@@ -374,7 +437,7 @@ func Run(ctx context.Context, o Options, configs []game.Config, overlay *Overlay
 	for i, name := range names {
 		indices[name] = i
 		result.Overall[i].Name = name
-		if o.Profile == "live-hard" {
+		if o.Profile == "live-hard" || o.Profile == "live-finals" {
 			result.Overall[i].MinDist = -1
 		}
 	}
@@ -382,7 +445,7 @@ func Run(ctx context.Context, o Options, configs []game.Config, overlay *Overlay
 		for _, row := range r.Rows {
 			sum := &result.Overall[indices[row.Name]]
 			sum.add(row.Stats)
-			if o.Profile == "live-hard" {
+			if o.Profile == "live-hard" || o.Profile == "live-finals" {
 				mergeHardMetrics(&sum.Stats, row.Stats)
 			}
 			sum.TournamentPoints += row.TournamentPoints

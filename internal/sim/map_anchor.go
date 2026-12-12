@@ -18,8 +18,9 @@ var errAnchorEnd = errors.New("map anchor reached")
 // Logs, later frames (including later duplicates of the anchor turn), and
 // past loot/ball locations do not seed the simulation. Unknown state is
 // generated from the simulator seed; this is not a replay or a live snapshot.
-// A visible bag with known contents is attributed to our-0, the synthetic
-// counterpart of the recording's team. A content-masked bag remains visible
+// Legacy profiles attribute a visible bag with known contents to our-0.
+// Finals disclose those contents only to a team standing on that cell.
+// A content-masked bag remains visible
 // as a marker; pickup consumes it but grants no unobserved items.
 func ReadAnchorOverlay(in io.Reader, round string, turn int) (*Overlay, error) {
 	if turn < 0 {
