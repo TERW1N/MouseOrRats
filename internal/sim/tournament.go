@@ -17,6 +17,14 @@ import (
 	"datsescape/internal/game"
 )
 
+// ProfileFinals7 is the opt-in seven-mouse format. Do not select it from
+// team count, mirror count or map dimensions: those also occur in old runs.
+const ProfileFinals7 = "live-finals-7x7"
+
+func IsFinals(profile string) bool {
+	return profile == "live-finals" || profile == ProfileFinals7
+}
+
 type Options struct {
 	Profile, Strategy                       string
 	Diameter, Turns, Teams, Rounds, Workers int
@@ -43,7 +51,10 @@ func ProfileDefaults(profile string) Options {
 		o.Densities.Coin = 0.005 / 24
 		o.Densities.Hatch, o.Densities.Teleport = 0.012, 0.0055
 	}
-	if profile == "live-hard" || profile == "live-finals" {
+	if profile == ProfileFinals7 {
+		o.Rules.SpawnImmunity = 7
+	}
+	if profile == "live-hard" || IsFinals(profile) {
 		o.Diameter, o.Teams, o.Rounds = 823, 70, 4
 		o.Rules.BallDisarmTurns = 0
 		o.Densities.Cheese, o.Densities.Coin = 0.0065, 0.005
@@ -53,7 +64,7 @@ func ProfileDefaults(profile string) Options {
 }
 
 func (o Options) validate(botCount int) error {
-	if o.Profile != "default" && o.Profile != "live" && o.Profile != "live-hard" && o.Profile != "live-finals" {
+	if o.Profile != "default" && o.Profile != "live" && o.Profile != "live-hard" && !IsFinals(o.Profile) {
 		return fmt.Errorf("unknown map profile %q", o.Profile)
 	}
 	if o.Strategy != "v11" && o.Strategy != "v12" {
@@ -65,8 +76,11 @@ func (o Options) validate(botCount int) error {
 	if botCount < 1 || botCount > 2 || o.Teams < botCount || o.Turns < 1 || o.Rounds < 1 || o.Workers < 1 {
 		return fmt.Errorf("require 1–2 configs, at least as many teams, and positive turns, rounds and workers")
 	}
-	if o.FinalsMirrors < 0 || o.FinalsMirrors > o.Teams-botCount || o.FinalsMirrors > 0 && o.Profile != "live-finals" {
-		return fmt.Errorf("mirrors require live-finals and must fit the %d opponent slots", o.Teams-botCount)
+	if o.FinalsMirrors < 0 || o.FinalsMirrors > o.Teams-botCount || o.FinalsMirrors > 0 && !IsFinals(o.Profile) {
+		return fmt.Errorf("mirrors require a finals profile and must fit the %d opponent slots", o.Teams-botCount)
+	}
+	if im := o.Rules.SpawnImmunity; im != 0 && (o.Profile != ProfileFinals7 || im != 7 && im != 8) {
+		return fmt.Errorf("spawn-immunity must be 7 or 8 and requires %s", ProfileFinals7)
 	}
 	if o.Rules.BallDisarmTurns < 0 {
 		return fmt.Errorf("ball disarm turns must be nonnegative")
@@ -102,7 +116,7 @@ func isRimHunter(rival int) bool { return rival%5 == 0 }
 
 func profileTeamNames(o Options, ours int) []string {
 	names := teamNames(o.Teams, ours)
-	if o.Profile == "live-finals" {
+	if IsFinals(o.Profile) {
 		for i := range o.FinalsMirrors {
 			names[ours+i] = fmt.Sprintf("mirror-%d", i)
 		}
@@ -233,7 +247,7 @@ func newMatch(o Options, configs []game.Config, overlay *Overlay, recordIndex in
 		}
 	}
 	opponents := o.Teams - len(configs)
-	if o.Profile == "live-finals" {
+	if IsFinals(o.Profile) {
 		m.mirrors = make([]bot, o.FinalsMirrors)
 		for i := range m.mirrors {
 			m.mirrors[i].cfg = boardConfig(configs[0], o.Diameter)
@@ -437,7 +451,7 @@ func Run(ctx context.Context, o Options, configs []game.Config, overlay *Overlay
 	for i, name := range names {
 		indices[name] = i
 		result.Overall[i].Name = name
-		if o.Profile == "live-hard" || o.Profile == "live-finals" {
+		if o.Profile == "live-hard" || IsFinals(o.Profile) {
 			result.Overall[i].MinDist = -1
 		}
 	}
@@ -445,7 +459,7 @@ func Run(ctx context.Context, o Options, configs []game.Config, overlay *Overlay
 		for _, row := range r.Rows {
 			sum := &result.Overall[indices[row.Name]]
 			sum.add(row.Stats)
-			if o.Profile == "live-hard" || o.Profile == "live-finals" {
+			if o.Profile == "live-hard" || IsFinals(o.Profile) {
 				mergeHardMetrics(&sum.Stats, row.Stats)
 			}
 			sum.TournamentPoints += row.TournamentPoints

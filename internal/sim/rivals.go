@@ -207,7 +207,7 @@ func (r *rival) hunt(e *Engine, u unit, rotation int) (game.MouseAction, bool) {
 func (r *rival) decide(e *Engine, ti int, f *ballForecast) game.Command {
 	cmd := game.Command{RoundID: e.roundID, TurnNo: e.turn, Mice: []game.MouseAction{}}
 	ends := make(map[point]bool)
-	for _, u := range e.units[ti*squad : (ti+1)*squad] {
+	for _, u := range e.roster(ti) {
 		if !u.live {
 			continue
 		}

@@ -76,8 +76,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	o := sim.Defaults()
 	fs := flag.NewFlagSet("sim", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&o.Profile, "profile", o.Profile, "map and rules profile: default, live, live-hard or live-finals")
-	fs.IntVar(&o.FinalsMirrors, "mirror", 0, "number of opposing clones of our-0 (live-finals only)")
+	fs.StringVar(&o.Profile, "profile", o.Profile, "map and rules profile: default, live, live-hard, live-finals or live-finals-7x7")
+	fs.IntVar(&o.FinalsMirrors, "mirror", 0, "number of opposing clones of our-0 (finals profiles only)")
+	fs.IntVar(&o.Rules.SpawnImmunity, "spawn-immunity", 0, "first visible immunity after leaving spawn: 7 (default) or 8; only live-finals-7x7")
 	fs.StringVar(&o.Strategy, "strategy", o.Strategy, "our-0 stack: v11 or v12")
 	fs.BoolVar(&o.MeasureTurns, "timing", true, "measure elapsed time of each complete simulator turn")
 	fs.IntVar(&o.Diameter, "diameter", o.Diameter, "odd board diameter")
@@ -133,10 +134,17 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		return fmt.Errorf("-map-round requires -map-turn")
 	}
 
-	finals := o.Profile == "live-finals"
+	if explicit["spawn-immunity"] {
+		if o.Profile != sim.ProfileFinals7 || (o.Rules.SpawnImmunity != 7 && o.Rules.SpawnImmunity != 8) {
+			return fmt.Errorf("-spawn-immunity requires -profile %s and value 7 or 8", sim.ProfileFinals7)
+		}
+	} else {
+		o.Rules.SpawnImmunity = preset.Rules.SpawnImmunity
+	}
+	finals := sim.IsFinals(o.Profile)
 	hard := o.Profile == "live-hard" || finals
 	if explicit["mirror"] && !finals {
-		return fmt.Errorf("-mirror requires -profile live-finals")
+		return fmt.Errorf("-mirror requires -profile live-finals or live-finals-7x7")
 	}
 	if hard && *mapPath != "" && !explicit["map-turn"] {
 		return fmt.Errorf("%s requires -map-turn when using -map-jsonl to avoid future observations", o.Profile)
@@ -212,6 +220,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	}
 	if explicit["map-turn"] {
 		fmt.Fprintf(out, "Causal map overlay through first arena at turn %d (seeded world; not a state replay)\n", *mapTurn)
+	}
+	if o.Profile == sim.ProfileFinals7 {
+		fmt.Fprintf(out, "Profile %s, squad 7, first external immunity %d\n", o.Profile, o.Rules.SpawnImmunity)
 	}
 	if hard {
 		fmt.Fprintln(out, "FirstExitTurn and Explored are measured only for our-*; EnemyLosses buckets use the lost mouse's carried coins (0-1 / 2+).")

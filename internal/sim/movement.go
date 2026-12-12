@@ -127,7 +127,9 @@ func (e *Engine) movement(plans []intent, dash bool) {
 		}
 		if e.board.spawn(u.Position) != 0 && e.board.spawn(end) == 0 && !dash {
 			u.ImmunityTurns = 5
-			if e.board.hard {
+			if e.board.seven {
+				u.ImmunityTurns = e.rules.SpawnImmunity
+			} else if e.board.hard {
 				u.ImmunityTurns = 4
 			}
 			p.leftSpawn = true
@@ -331,7 +333,7 @@ func (e *Engine) rollHard(plans []intent) {
 			}
 		}
 		earliest := make([]int, len(plans))
-		matched := make([]int, 0, squad)
+		matched := make([]int, 0, e.squadSize)
 		for n := range e.board.balls {
 			b := &e.board.balls[n]
 			if e.turn < b.again {
@@ -342,9 +344,17 @@ func (e *Engine) rollHard(plans []intent) {
 			if len(paths) == 0 {
 				continue
 			}
+			slot := 0
 			game.BallLegs(v.path[:], func(leg []point) {
 				for _, q := range leg {
+					// Only the initial departure is free on an explicit stationary
+					// heal (18545 T315, 18546 T535). A return still hits normally.
+					departing := e.board.seven && slot == 0 && v.path[0] != v.path[1]
+					slot++
 					for _, ref := range paths[e.board.index(q)] {
+						if departing && ref.step == 0 && plans[ref.unit].action == "heal" {
+							continue
+						}
 						k := earliest[ref.unit]
 						if k == 0 {
 							matched = append(matched, ref.unit)
