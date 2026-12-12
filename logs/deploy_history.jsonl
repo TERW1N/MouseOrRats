@@ -1,0 +1,5 @@
+{"deployed_at": "2026-12-12T05:18:48+03:00", "epoch": 1797041928, "version": "V1.3", "git_sha": "b10f568", "round_id": "18537-1e418d", "turn_no": 461}
+{"deployed_at": "2026-12-12T12:12:55+03:00", "epoch": 1797066775, "version": "V1.4", "git_sha": "c260718", "round_id": "18555-f8f418", "turn_no": 850}
+{"deployed_at": "2026-12-12T12:53:22+03:00", "epoch": 1797069190, "version": "V1.5a", "git_sha": "2a728ea", "round_id": "18557-a11840", "turn_no": 630}
+{"deployed_at": "2026-12-12T13:28:18+03:00", "epoch": 1797071298, "version": "V1.5a-s8", "git_sha": "8a95d04", "round_id": "18559-03e935", "turn_no": 230}
+{"deployed_at": "2026-12-12T14:05:55+03:00", "epoch": 1797073555, "version": "V1.6-ball32", "git_sha": "ebd9f4d", "round_id": "18560-230905", "turn_no": 835}
