@@ -88,6 +88,9 @@ func (e *Engine) movement(plans []intent, dash bool) {
 		for j, q := range path {
 			if reason := e.board.obstacle(prev, q); reason != "" {
 				p.reason = reason
+				if e.board.hard && reason == "spawn" {
+					p.spawnBlock = q
+				}
 				break
 			}
 			p.path = path[:j+1]
@@ -124,17 +127,22 @@ func (e *Engine) movement(plans []intent, dash bool) {
 		}
 		if e.board.spawn(u.Position) != 0 && e.board.spawn(end) == 0 && !dash {
 			u.ImmunityTurns = 5
+			if e.board.hard {
+				u.ImmunityTurns = 4
+			}
 			p.leftSpawn = true
 		}
 		u.Position = end
 		e.occ[end] = i
-		e.teams[u.team].Steps += n
+		if !e.board.hard || dash {
+			e.teams[u.team].Steps += n
+		}
 		p.steps = n
 		p.trace = append(p.trace, p.path...)
 	}
 	// All resolved destinations are occupied before any teleport chooses a landing.
 	for i := range plans {
-		if len(plans[i].path) > 0 {
+		if len(plans[i].path) > 0 && (!e.board.hard || dash) {
 			e.fire(i, &plans[i])
 		}
 	}
@@ -295,6 +303,101 @@ func (e *Engine) roll(plans []intent) {
 	}
 }
 
+// Hard uses the same six-step ball trajectories and the same swept-collision
+// approximation as live. Order contacts by the mouse's route, not by ball
+// iteration: 18531 T643 shows a ball hit before a lethal endpoint hatch.
+// Each bounce leg can hit once. Exact relative sub-tick timing isn't observed.
+func (e *Engine) rollHard(plans []intent) {
+	type visit struct{ unit, step int }
+	type impact struct{ ball, step int }
+	var hits [][]impact
+	if len(e.board.balls) > 0 {
+		forecast := e.forecast()
+		paths := make(map[int][]visit)
+		hits = make([][]impact, len(plans))
+		for i, p := range plans {
+			if !e.units[i].live || len(p.trace) == 1 && !e.rules.BallHitsStationary {
+				continue
+			}
+			for step := min(1, len(p.trace)-1); step < len(p.trace); step++ {
+				cell := e.board.index(p.trace[step])
+				if forecast.full.has(cell) {
+					paths[cell] = append(paths[cell], visit{i, step})
+				}
+			}
+		}
+		earliest := make([]int, len(plans))
+		matched := make([]int, 0, squad)
+		for n := range e.board.balls {
+			b := &e.board.balls[n]
+			if e.turn < b.again {
+				continue
+			}
+			v := &forecast.flights[n]
+			b.pos, b.facing = v.path[game.BallSpeed], v.facing
+			if len(paths) == 0 {
+				continue
+			}
+			game.BallLegs(v.path[:], func(leg []point) {
+				for _, q := range leg {
+					for _, ref := range paths[e.board.index(q)] {
+						k := earliest[ref.unit]
+						if k == 0 {
+							matched = append(matched, ref.unit)
+						}
+						if k == 0 || ref.step+1 < k {
+							earliest[ref.unit] = ref.step + 1
+						}
+					}
+				}
+				for _, i := range matched {
+					hits[i] = append(hits[i], impact{n, earliest[i] - 1})
+					earliest[i] = 0
+				}
+				matched = matched[:0]
+			})
+		}
+	}
+	for i := range plans {
+		p, u := &plans[i], &e.units[i]
+		ordinary := p.action == "move" && p.steps > 0
+		if hits != nil {
+			slices.SortStableFunc(hits[i], func(a, b impact) int { return a.step - b.step })
+			for _, hit := range hits[i] {
+				b := &e.board.balls[hit.ball]
+				b.again = e.turn + 1 + e.rules.BallDisarmTurns
+				damage := 75
+				if u.Equipment.Cap > 0 {
+					u.Equipment.Cap = 0
+					damage = 0
+				}
+				if damage >= u.HP {
+					p.reason = "trap"
+					if ordinary {
+						// Its reservation is the predicted endpoint. Do not
+						// remove a different mouse from the impact tile.
+						delete(e.occ, u.Position)
+						u.Position = p.trace[hit.step]
+						p.trace = p.trace[:hit.step+1]
+						p.steps = hit.step
+					}
+				}
+				e.log(i, "hit by rolling ball, damage %d (HP %d/100)", damage, max(0, u.HP-damage))
+				e.damage(i, damage, "ball")
+				if !u.live {
+					break
+				}
+			}
+		}
+		if ordinary {
+			e.teams[u.team].Steps += p.steps
+			if u.live {
+				e.fire(i, p)
+			}
+		}
+	}
+}
+
 func wear(m *game.Mouse, inv *game.Inventory) {
 	for _, pair := range [4][2]*int{{&m.Equipment.Boots, &inv.Boots}, {&m.Equipment.Belt, &inv.Belt}, {&m.Equipment.Armor, &inv.Armor}, {&m.Equipment.Cap, &inv.Cap}} {
 		if *pair[0] == 0 && *pair[1] > 0 {
@@ -365,7 +468,7 @@ func (e *Engine) restock() {
 	for kind, n := range e.pending {
 		for range n {
 			pool := supply[2]
-			if kind < 2 {
+			if kind < 2 && !e.board.hard {
 				weight := 24 * len(supply[0])
 				if e.resources.IntN(weight+len(supply[1])) < weight {
 					pool = supply[0]
@@ -410,6 +513,11 @@ func (e *Engine) finish(plans []intent) {
 		}
 		u := &e.units[i]
 		t := &e.teams[u.team]
+		if e.board.hard {
+			if p.reason == "spawn" {
+				e.log(i, "move truncated at %v: cannot enter respawn room %d from the maze (%d/%d steps)", p.spawnBlock, e.board.spawn(p.spawnBlock), p.steps, len(p.a.Path))
+			}
+		}
 		if u.live {
 			e.pickup(u)
 			if e.board.exit(u.Position) {

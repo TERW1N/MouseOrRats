@@ -21,6 +21,7 @@ func (e *Engine) cast(origin point, facing game.Dir, occupied bool, out []point)
 		forward, look := dir.Delta(), facing.Delta()
 		side := point{-forward[1], forward[0]}
 		dot := forward[0]*look[0] + forward[1]*look[1]
+		// Archived seenBy includes targets up to 90 degrees to either side.
 		if dot < 0 {
 			continue
 		}
@@ -99,11 +100,41 @@ func (e *Engine) vision(m game.Mouse) []point {
 	for _, p := range static {
 		if p != m.Position {
 			if _, occupied := e.occ[p]; occupied {
+				if e.board.hard {
+					return e.occludeStatic(m.Position, static)
+				}
 				return e.field(m, true)
 			}
 		}
 	}
 	return static
+}
+
+// Occupants can only remove statically visible cells. Trace each candidate's
+// centre ray to avoid treating an unrelated mouse as a wall in the angular
+// scan, which can expose a tile behind a corner (MR-06).
+func (e *Engine) occludeStatic(from point, static []point) []point {
+	out := make([]point, 0, len(static))
+	for _, to := range static {
+		d := to.Sub(from)
+		n := max(d[0], -d[0], d[1], -d[1])
+		seen := true
+		for i := 1; i < n; i++ {
+			p := from.Add(point{floorDiv(2*i*d[0]+n, 2*n), floorDiv(2*i*d[1]+n, 2*n)})
+			if _, occupied := e.occ[p]; occupied {
+				// A mouse behind a static obstruction must not suddenly
+				// become an occluder when a different mouse comes into view.
+				if _, visible := slices.BinarySearchFunc(static, p, comparePoint); visible {
+					seen = false
+					break
+				}
+			}
+		}
+		if seen {
+			out = append(out, to)
+		}
+	}
+	return out
 }
 
 const rivalSight = localReach + 1
@@ -113,7 +144,8 @@ const rivalSight = localReach + 1
 func (e *Engine) localSight(m game.Mouse, to point) bool {
 	d := to.Sub(m.Position)
 	f := m.Facing.Delta()
-	if d[0]*f[0]+d[1]*f[1] < 0 || m.Position.Dist(to) > rivalSight {
+	forward := d[0]*f[0] + d[1]*f[1]
+	if forward < 0 || m.Position.Dist(to) > rivalSight {
 		return false
 	}
 	n := max(d[0], -d[0], d[1], -d[1])

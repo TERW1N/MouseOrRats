@@ -13,6 +13,7 @@ const (
 	naive = iota
 	farmer
 	shark
+	rimHunter
 )
 
 // One bounded BFS shared by the local controllers. Only the static exit
@@ -163,14 +164,19 @@ func (r *rival) hunt(e *Engine, u unit, rotation int) (game.MouseAction, bool) {
 	}
 	var targets []int
 	for j, v := range e.units {
-		if v.live && v.team != u.team && v.Pocket.Coins >= 2 && v.Position.Dist(u.Position) <= reach+1 && e.localSight(u.Mouse, v.Position) {
+		if v.live && v.team != u.team && (r.kind == rimHunter || v.Pocket.Coins >= 2) && v.Position.Dist(u.Position) <= reach+1 && e.localSight(u.Mouse, v.Position) {
 			targets = append(targets, j)
 		}
 	}
 	if len(targets) == 0 {
 		return game.MouseAction{}, false
 	}
-	slices.SortStableFunc(targets, func(i, j int) int { return e.units[j].Pocket.Coins - e.units[i].Pocket.Coins })
+	slices.SortStableFunc(targets, func(i, j int) int {
+		if r.kind == rimHunter && e.units[i].HP != e.units[j].HP {
+			return e.units[i].HP - e.units[j].HP
+		}
+		return e.units[j].Pocket.Coins - e.units[i].Pocket.Coins
+	})
 	r.local.search(e.board, u.Position, reach, rotation, nil)
 	for _, j := range targets {
 		v := e.units[j]
@@ -203,7 +209,8 @@ func (r *rival) decide(e *Engine, ti int, f *ballForecast) game.Command {
 		}
 		rotation := r.rng.IntN(4)
 		nearExit := sq(u.Position.Sub(e.board.center)) <= 35*35
-		if r.kind == shark && nearExit {
+		rim := max(0, e.board.radius-100)
+		if r.kind == shark && nearExit || r.kind == rimHunter && sq(u.Position.Sub(e.board.center)) >= rim*rim {
 			if a, ok := r.hunt(e, u, rotation); ok {
 				cmd.Mice = append(cmd.Mice, a)
 				continue
@@ -250,6 +257,24 @@ func (r *rival) decide(e *Engine, ti int, f *ballForecast) game.Command {
 				if loot.Cheese > 0 && u.Pocket.Cheese == 0 {
 					score += 45
 				}
+			case rimHunter:
+				// Tangentially patrol while keeping a buffer from the
+				// inner edge of the belt and the closed outside wall.
+				from := u.Position.Sub(e.board.center)
+				to := p.Sub(e.board.center)
+				d := to.Sub(from)
+				tangent := (from[0]*d[1] - from[1]*d[0]) / max(1, e.board.radius)
+				if (u.team+e.turn/120)%2 != 0 {
+					tangent = -tangent
+				}
+				preferred := max(rim, e.board.radius-55)
+				r2 := sq(to)
+				target2 := preferred * preferred
+				radialError := max(r2-target2, target2-r2) / max(1, 2*preferred)
+				score = tangent*8 - radialError*2 + r.local.dist[j]*2 + r.rng.IntN(12)
+				if loot.Cheese > 0 && u.Pocket.Cheese == 0 {
+					score += 25
+				}
 			case shark:
 				if nearExit && u.Pocket.Coins < 2 {
 					// Patrol the approaches until a courier or dropped bag appears.
@@ -267,7 +292,7 @@ func (r *rival) decide(e *Engine, ti int, f *ballForecast) game.Command {
 					score += 60
 				}
 			}
-			if e.board.exit(p) && (r.kind != shark || u.Pocket.Coins > 0) {
+			if e.board.exit(p) && r.kind != rimHunter && (r.kind != shark || u.Pocket.Coins > 0) {
 				score += 150
 			}
 			if e.board.spawn(u.Position) != 0 && e.board.spawn(p) == 0 {

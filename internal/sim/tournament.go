@@ -42,11 +42,17 @@ func ProfileDefaults(profile string) Options {
 		o.Densities.Coin = 0.005 / 24
 		o.Densities.Hatch, o.Densities.Teleport = 0.012, 0.0055
 	}
+	if profile == "live-hard" {
+		o.Diameter, o.Teams, o.Rounds = 823, 70, 4
+		o.Rules.BallDisarmTurns = 0
+		o.Densities.Cheese, o.Densities.Coin = 0.0065, 0.005
+		o.Densities.Hatch, o.Densities.Teleport = 0.013, 0.005
+	}
 	return o
 }
 
 func (o Options) validate(botCount int) error {
-	if o.Profile != "default" && o.Profile != "live" {
+	if o.Profile != "default" && o.Profile != "live" && o.Profile != "live-hard" {
 		return fmt.Errorf("unknown map profile %q", o.Profile)
 	}
 	if o.Strategy != "v11" && o.Strategy != "v12" {
@@ -83,6 +89,20 @@ func teamNames(n, ours int) []string {
 		} else {
 			j := i - ours
 			names[i] = fmt.Sprintf("%s-%d", archetypes[j%3], j/3)
+		}
+	}
+	return names
+}
+
+func isRimHunter(rival int) bool { return rival%5 == 0 }
+
+func profileTeamNames(o Options, ours int) []string {
+	names := teamNames(o.Teams, ours)
+	if o.Profile == "live-hard" {
+		for i := ours; i < len(names); i++ {
+			if j := i - ours; isRimHunter(j) {
+				names[i] = fmt.Sprintf("rim_hunter-%d", j/5)
+			}
 		}
 	}
 	return names
@@ -156,6 +176,20 @@ func (s *Stats) add(v Stats) {
 	s.Losses.Recall += v.Losses.Recall
 }
 
+// Independent seeds have no common discovery history. Report the earliest
+// discovery and smallest known distance, and sum exploration/loss counts.
+func mergeHardMetrics(sum *Stats, round Stats) {
+	if t := round.FirstExitTurn; t > 0 && (sum.FirstExitTurn == 0 || t < sum.FirstExitTurn) {
+		sum.FirstExitTurn = t
+	}
+	if d := round.MinDist; d >= 0 && (sum.MinDist < 0 || d < sum.MinDist) {
+		sum.MinDist = d
+	}
+	sum.Explored += round.Explored
+	sum.EnemyLossesLow += round.EnemyLossesLow
+	sum.EnemyLossesHigh += round.EnemyLossesHigh
+}
+
 type match struct {
 	engine      *Engine
 	bots        []bot
@@ -179,6 +213,9 @@ func newMatch(o Options, configs []game.Config, overlay *Overlay, recordIndex in
 	}
 	for i := range m.rivals {
 		m.rivals[i].kind = i % len(archetypes)
+		if e.board.hard && isRimHunter(i) {
+			m.rivals[i].kind = rimHunter
+		}
 		m.rivals[i].rng = stream(o.Seed, 100+uint64(i))
 	}
 	if out != nil {
@@ -213,7 +250,7 @@ func (m *match) step(ctx context.Context) error {
 		}
 		m.commands[ti] = d.Command
 		if ti == m.recordIndex {
-			if err := recordTurn(m.encoder, s, d, notes, b, &e.teams[ti], logs); err != nil {
+			if err := recordTurn(m.encoder, s, d, notes, b, &e.teams[ti], logs, e.board.hard); err != nil {
 				return err
 			}
 		}
@@ -256,7 +293,7 @@ func Run(ctx context.Context, o Options, configs []game.Config, overlay *Overlay
 	if err := o.validate(len(configs)); err != nil {
 		return Result{}, err
 	}
-	names := teamNames(o.Teams, len(configs))
+	names := profileTeamNames(o, len(configs))
 	recordIndex := -1
 	if o.RecordTeam != "" {
 		recordIndex = slices.Index(names, o.RecordTeam)
@@ -337,11 +374,17 @@ func Run(ctx context.Context, o Options, configs []game.Config, overlay *Overlay
 	for i, name := range names {
 		indices[name] = i
 		result.Overall[i].Name = name
+		if o.Profile == "live-hard" {
+			result.Overall[i].MinDist = -1
+		}
 	}
 	for i, r := range result.Rounds {
 		for _, row := range r.Rows {
 			sum := &result.Overall[indices[row.Name]]
 			sum.add(row.Stats)
+			if o.Profile == "live-hard" {
+				mergeHardMetrics(&sum.Stats, row.Stats)
+			}
 			sum.TournamentPoints += row.TournamentPoints
 		}
 		if parts[i] != "" {
