@@ -9,9 +9,32 @@ func (t *Tracker) safe(trail map[game.Point]bool, p game.Point) {
 }
 
 func (t *Tracker) enemyTrails(prev, s game.Snapshot) {
+	w := &t.World
+	// A gap is evidence only for the next four commands. Never shorten a
+	// newer stop reported by one of our own mice.
+	for p, seen := range t.enemyCaution {
+		if s.TurnNo > seen+4 {
+			if w.TempTrapCaution[p] == seen-1 {
+				delete(w.TempTrapCaution, p)
+			}
+			delete(t.enemyCaution, p)
+		}
+	}
 	for _, e := range s.Enemy {
 		path := e.Walked
-		if len(path) == 0 || path[len(path)-1].Dist(e.Position) > 1 || e.HP <= 0 {
+		if len(path) == 0 || e.HP <= 0 {
+			continue
+		}
+		if p := path[len(path)-1]; p.Dist(e.Position) > 1 {
+			_, known := w.TrapsKnown[p]
+			if w.InBounds(p) && !known && !w.CautionAt(p) {
+				if t.enemyCaution == nil {
+					t.enemyCaution = make(map[game.Point]int)
+				}
+				t.enemyCaution[p] = s.TurnNo
+				w.TempTrapCaution[p] = s.TurnNo - 1
+				delete(w.EnemySafe, p)
+			}
 			continue
 		}
 		valid := true

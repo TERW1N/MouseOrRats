@@ -29,8 +29,8 @@ func (t *Tracker) updateHazards(dt int) {
 	ProjectDashes(w)
 }
 
-const ballMemory = 8
-const patrolMemory = 12
+const ballMemory = 32
+const patrolMemory = 32
 const fogMemory = 2
 
 type ballPose struct {

@@ -76,7 +76,7 @@ func corridor(lo, hi, y int) []point {
 }
 func TestBallTrackInKnownCorridorAndSkippedFrames(t *testing.T) {
 	var tr Tracker
-	s := game.Snapshot{RoundID: "r", TurnNo: 10, Cells: corridor(-5, 80, 0), Traps: []game.VisibleTrap{ballAt(0, 0, game.Right, true)}}
+	s := game.Snapshot{RoundID: "r", TurnNo: 10, Cells: corridor(-5, 200, 0), Traps: []game.VisibleTrap{ballAt(0, 0, game.Right, true)}}
 	frame(&tr, s)
 	s.TurnNo++
 	s.Cells, s.Traps = nil, nil
@@ -92,10 +92,15 @@ func TestBallTrackInKnownCorridorAndSkippedFrames(t *testing.T) {
 	}
 	s.TurnNo += 3
 	frame(&tr, s)
-	if w.TrackedBalls[0].Position != (point{24, 0}) || w.TrackedBalls[0].TTL != 4 {
+	if w.TrackedBalls[0].Position != (point{24, 0}) || w.TrackedBalls[0].TTL != 28 {
 		t.Fatal(w.TrackedBalls)
 	}
-	s.TurnNo = 19
+	s.TurnNo = 41
+	frame(&tr, s)
+	if len(w.TrackedBalls) != 1 || w.TrackedBalls[0].TTL != 1 || !w.BallDangerSoft[point{192, 0}] {
+		t.Fatal("missing last known patrol turn", w.TrackedBalls)
+	}
+	s.TurnNo = 42
 	frame(&tr, s)
 	if len(w.TrackedBalls)+len(w.BallDangerSoft) != 0 {
 		t.Fatal("unobserved floor track outlived its TTL")
@@ -130,7 +135,7 @@ func TestBallFogBounceOneToOneAndExpiry(t *testing.T) {
 		t.Fatal("duplicate track after a hidden bounce", w.TrackedBalls)
 	}
 	for y, b := range w.TrackedBalls {
-		if b.Position != (point{-8, y}) || b.AltTTL != 0 || b.LastSeenTurn != 3 || b.TTL != 8 {
+		if b.Position != (point{-8, y}) || b.AltTTL != 0 || b.LastSeenTurn != 3 || b.TTL != 32 {
 			t.Fatal(b)
 		}
 	}

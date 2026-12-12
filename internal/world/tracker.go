@@ -54,6 +54,7 @@ type Tracker struct {
 	seedCells            []game.Point
 	trapStops            map[mouseTurn]game.Point
 	teleportEntries      map[mouseTurn]game.Point
+	enemyCaution         map[game.Point]int
 	blockedSteps         map[mouseTurn]game.Point
 	pendingEvacLogs      map[string]int // Arena in which this mouse was still present.
 	pendingSpawnLogs     []spawnLog
