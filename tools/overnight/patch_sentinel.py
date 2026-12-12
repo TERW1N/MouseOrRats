@@ -10,9 +10,11 @@ Checks every 8 minutes:
 Exits 0 with 'PATCH_SENTINEL: OK' when no changes are detected;
 Exits 2 with 'PATCH_SENTINEL: DRIFT_DETECTED' and details when any change appears.
 """
+import argparse
 import difflib
 import glob
 import json
+import os
 import re
 import sys
 import urllib.request
@@ -23,7 +25,8 @@ DOCS_OPENAPI = REPO / "docs" / "openapi.yml"
 LOGS_DIR = REPO / "logs"
 SUMMARY_FILE = LOGS_DIR / "live_summary.json"
 STATE_FILE = LOGS_DIR / "patch_sentinel_state.json"
-OPENAPI_URL = "https://games-test.datsteam.dev/static/ratrace/docs/openapi/openapi.yml"
+DEFAULT_BASE_URL = "https://games-test.datsteam.dev"
+NON_ROUND_LOGS = {"deploy_history.jsonl", "overnight_rounds.jsonl", "rd_cycles.jsonl"}
 
 EXPECTED_BASE_SPEED = 8
 EXPECTED_BOOTS_SPEED = 10
@@ -35,14 +38,15 @@ EXPECTED_SPAWN_DMG = {10}
 EXPECTED_DASH_DMG = {0, 20, 30, 50}
 
 
-def check_openapi():
+def check_openapi(base_url):
     alerts = []
+    openapi_url = base_url.rstrip("/") + "/static/ratrace/docs/openapi/openapi.yml"
     try:
-        req = urllib.request.Request(OPENAPI_URL, headers={"User-Agent": "MID_TEAM-sentinel/1.0"})
+        req = urllib.request.Request(openapi_url, headers={"User-Agent": "MID_TEAM-sentinel/1.0"})
         with urllib.request.urlopen(req, timeout=6) as resp:
             live_text = resp.read().decode("utf-8", errors="replace")
     except Exception as exc:
-        return [f"openapi fetch error: {exc}"], ""
+        return [f"openapi fetch error ({openapi_url}): {exc}"], ""
 
     local_text = DOCS_OPENAPI.read_text(encoding="utf-8", errors="replace") if DOCS_OPENAPI.exists() else ""
     if live_text != local_text:
@@ -74,7 +78,10 @@ def check_latest_live_log():
     if spawn_losses > 0:
         alerts.append(f"spawn losses={spawn_losses}")
 
-    files = sorted(LOGS_DIR.glob("18*.jsonl"), key=lambda p: p.stat().st_mtime)
+    files = sorted(
+        (p for p in LOGS_DIR.glob("*.jsonl") if p.name not in NON_ROUND_LOGS and "_" in p.name),
+        key=lambda p: p.stat().st_mtime,
+    )
     if not files:
         return alerts, {}
 
@@ -91,8 +98,9 @@ def check_latest_live_log():
     turn_min, turn_max = None, None
     round_id = ""
 
-    # Read tail (up to last 600 lines) for speed
-    lines = latest.read_text(encoding="utf-8", errors="replace").splitlines()[-600:]
+    # Read first 20 lines (to capture initial full-squad spawn) + last 600 lines
+    all_lines = latest.read_text(encoding="utf-8", errors="replace").splitlines()
+    lines = all_lines[:20] + all_lines[-600:] if len(all_lines) > 620 else all_lines
     for line in lines:
         try:
             rec = json.loads(line)
@@ -200,7 +208,10 @@ def check_latest_live_log():
 
 
 def main():
-    o_alerts, o_diff = check_openapi()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base-url", default=os.environ.get("DATS_BASE_URL", DEFAULT_BASE_URL))
+    args = parser.parse_args()
+    o_alerts, o_diff = check_openapi(args.base_url)
     l_alerts, stats = check_latest_live_log()
     all_alerts = o_alerts + l_alerts
     STATE_FILE.write_text(json.dumps({"alerts": all_alerts, "stats": stats}, ensure_ascii=False, indent=2), encoding="utf-8")
