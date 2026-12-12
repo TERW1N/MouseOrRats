@@ -157,8 +157,8 @@ def check_latest_live_log():
                     if len(unknown_log_msgs) < 5:
                         unknown_log_msgs.append(msg[:140])
 
-    # Check balance invariants
-    if max_mice > 0 and max_mice != EXPECTED_SQUAD:
+    # Check balance invariants (ignore low max_mice on freshly rotated mid-round log files)
+    if max_mice > EXPECTED_SQUAD or (max_mice > 0 and max_mice != EXPECTED_SQUAD and turn_min is not None and turn_max is not None and (turn_min <= 5 or turn_max - turn_min >= 80)):
         alerts.append(f"SQUAD SIZE CHANGED: max_mice={max_mice} (expected {EXPECTED_SQUAD})")
     for spd, boots in sorted(speed_pairs):
         want = EXPECTED_BOOTS_SPEED if boots > 0 else EXPECTED_BASE_SPEED
