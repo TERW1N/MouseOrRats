@@ -38,6 +38,8 @@ type Stats struct {
 	EnemyLossesLow                                                                                    int     `json:",omitempty"`
 	EnemyLossesHigh                                                                                   int     `json:",omitempty"`
 	MinDist                                                                                           float64 `json:",omitempty"`
+
+	Finals *FinalsMetrics `json:",omitempty"`
 }
 
 func (s Stats) lost() int { l := s.Losses; return l.Hatch + l.Ball + l.Enemy + l.Spawn + l.Recall }
@@ -104,6 +106,9 @@ func newEngine(a *arena, seed int64, turns int, names []string, our int, rules R
 		initialSpawns: stream(seed, 5), resources: stream(seed, 7)}
 	for i, name := range names {
 		e.teams[i].Name = name
+		if a.finals {
+			e.teams[i].Finals = new(FinalsMetrics)
+		}
 		if a.hard {
 			e.teams[i].MinDist = -1
 			e.teams[i].minDistSquared = -1
@@ -264,6 +269,9 @@ func (e *Engine) remove(i int, cause string) {
 	if inv != (game.Inventory{}) {
 		e.board.bags[u.Position] = append(e.board.bags[u.Position], bag{Inventory: inv, owner: u.team})
 	}
+	if t.Finals != nil {
+		t.Finals.recordDeath(e.board, u.Position, cause, inv.Coins)
+	}
 	if e.board.hard && cause == "spawn" {
 		e.log(i, "died from overstaying in the spawn")
 	} else {
@@ -314,6 +322,11 @@ func (e *Engine) fire(i int, plan *intent) {
 		return
 	}
 	t.ActiveAgainTurn = e.turn + 6
+	if e.board.finals {
+		// 18532: hatch at [240,439] N=466 and teleport at [163,659]
+		// N=25 both allowed N+4 passage and triggered again at N+5.
+		t.ActiveAgainTurn = e.turn + 5
+	}
 	e.board.traps[p] = t
 	plan.stopped = true
 	if !e.rules.OmitStaticTrapEvents {
@@ -389,7 +402,7 @@ func (e *Engine) prepare(i int, a game.MouseAction, p *intent) {
 				prev = a.Path[len(a.Path)-2]
 			}
 			seen := false
-			if u.team < e.our {
+			if u.team < e.our || e.board.finals {
 				v := e.vision(u.Mouse)
 				_, seen = slices.BinarySearchFunc(v, to, comparePoint)
 			} else {

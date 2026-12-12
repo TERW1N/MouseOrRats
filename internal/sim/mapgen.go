@@ -56,6 +56,7 @@ type ball struct {
 
 type arena struct {
 	live, hard   bool
+	finals       bool
 	size, radius int
 	center       point
 	floor        []bool
@@ -66,7 +67,7 @@ type arena struct {
 	balls        []ball
 	loose        map[point]game.Inventory
 	bags         map[point][]bag
-	supply       [3][]point // rich floor, other floor, all eligible floor
+	supply       [3][]point // rich (finals: inner), other (finals: peripheral), all eligible
 }
 
 func newArena(size int) *arena {
@@ -311,9 +312,45 @@ func generate(size, teams int, seed int64, rates Densities, o *Overlay) (*arena,
 	return generateProfile(size, teams, seed, rates, o, "default")
 }
 
+// Observed peripheral loose loot per eligible floor, not known server spawn
+// probabilities. The same relative weights apply to initial and replacement
+// loot, including when a caller overrides the base (inner) densities.
+const (
+	finalsCoinWeight   = .00072 / .005
+	finalsCheeseWeight = .00150 / .0065
+)
+
+// In finals, conservatively exclude generated hatches at Euclidean distance
+// <15 from *any* cell of a synthetic room. Keep exactly 15 eligible. This is
+// a simulator margin, not evidence of immunity to teleports or rolling balls.
+func (a *arena) protectedFloor() []bool {
+	if a.hard && !a.finals {
+		return nil
+	}
+	limit := 19 * 19 // legacy profiles exclude every generated hazard through 19
+	if a.finals {
+		limit = 15*15 - 1
+	}
+	protected := make([]bool, len(a.floor))
+	for _, rm := range a.rooms {
+		for _, p := range rm.spawnCells() {
+			for y := -19; y <= 19; y++ {
+				for x := -19; x <= 19; x++ {
+					q := p.Add(point{x, y})
+					if x*x+y*y <= limit && a.inSquare(q) {
+						protected[a.index(q)] = true
+					}
+				}
+			}
+		}
+	}
+	return protected
+}
+
 func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, profile string) (*arena, error) {
 	a := newArena(size)
-	a.hard = profile == "live-hard"
+	a.finals = profile == "live-finals"
+	a.hard = profile == "live-hard" || a.finals
 	a.live = profile == "live" || a.hard
 	geom := stream(seed, 1)
 	var roomErr error
@@ -341,22 +378,7 @@ func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, p
 			return nil, fmt.Errorf("spawn at %v disconnected from exit", rm.door)
 		}
 	}
-	var protected []bool
-	if !a.hard {
-		protected = make([]bool, len(a.floor))
-		for _, rm := range a.rooms {
-			for _, p := range rm.cells {
-				for y := -19; y <= 19; y++ {
-					for x := -19; x <= 19; x++ {
-						q := p.Add(point{x, y})
-						if x*x+y*y <= 19*19 && a.inSquare(q) {
-							protected[a.index(q)] = true
-						}
-					}
-				}
-			}
-		}
-	}
+	protected := a.protectedFloor()
 	tr, br, lr := stream(seed, 2), stream(seed, 3), stream(seed, 4)
 	for i, dist := range a.dist {
 		p := a.pos(i)
@@ -365,11 +387,19 @@ func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, p
 		}
 		r2 := float64(sq(p.Sub(a.center))) / float64(a.radius*a.radius)
 		band := 1
-		mult := 1.0
-		if r2 >= 0.15*0.15 && r2 <= 0.75*0.75 {
+		coinRate, cheeseRate := rates.Coin, rates.Cheese
+		if a.finals {
+			if r2 > .75*.75 {
+				coinRate *= finalsCoinWeight
+				cheeseRate *= finalsCheeseWeight
+			} else {
+				band = 0
+			}
+		} else if r2 >= 0.15*0.15 && r2 <= 0.75*0.75 {
 			band = 0
 			if !a.hard {
-				mult = 24
+				coinRate *= 24
+				cheeseRate *= 24
 			}
 		}
 		a.supply[band] = append(a.supply[band], p)
@@ -378,7 +408,9 @@ func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, p
 			v := tr.Float64()
 			switch {
 			case v < rates.Hatch:
-				a.traps[p] = game.Trap{Type: "hatch"}
+				if !a.finals || !protected[i] {
+					a.traps[p] = game.Trap{Type: "hatch"}
+				}
 			case v < rates.Hatch+rates.Teleport:
 				a.traps[p] = game.Trap{Type: "teleport"}
 			}
@@ -387,10 +419,10 @@ func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, p
 			}
 		}
 		var loot game.Inventory
-		if lr.Float64() < rates.Coin*mult {
+		if lr.Float64() < coinRate {
 			loot.Coins = 1
 		}
-		if lr.Float64() < rates.Cheese*mult {
+		if lr.Float64() < cheeseRate {
 			loot.Cheese = 1
 		}
 		if loot != (game.Inventory{}) {

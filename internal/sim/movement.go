@@ -148,6 +148,17 @@ func (e *Engine) movement(plans []intent, dash bool) {
 	}
 }
 
+func dashDamage(attackerFacing, victimFacing game.Dir) int {
+	switch {
+	case attackerFacing == victimFacing:
+		return 50
+	case attackerFacing.Delta().Add(victimFacing.Delta()) == (point{}):
+		return 20
+	default:
+		return 30
+	}
+}
+
 func (e *Engine) strike(plans []intent) {
 	type hit struct{ attacker, damage int }
 	hits := make([][]hit, len(plans))
@@ -171,14 +182,7 @@ func (e *Engine) strike(plans []intent) {
 		if u.Position.Add(p.facing.Delta()) != to {
 			continue
 		}
-		damage := 30
-		switch {
-		case p.facing == v.Facing:
-			damage = 50
-		case p.facing.Delta().Add(v.Facing.Delta()) == (point{}):
-			damage = 20
-		}
-		hits[j] = append(hits[j], hit{i, damage})
+		hits[j] = append(hits[j], hit{i, dashDamage(p.facing, v.Facing)})
 	}
 	for j, incoming := range hits {
 		if len(incoming) == 0 {
@@ -468,7 +472,17 @@ func (e *Engine) restock() {
 	for kind, n := range e.pending {
 		for range n {
 			pool := supply[2]
-			if kind < 2 && !e.board.hard {
+			if kind < 2 && e.board.finals {
+				// Select a band by total mass, then a uniform eligible cell
+				// within it. Gear is not part of the loose-loot calibration.
+				weight := [2]float64{finalsCoinWeight, finalsCheeseWeight}[kind]
+				inner := float64(len(supply[0]))
+				if e.resources.Float64()*(inner+weight*float64(len(supply[1]))) < inner {
+					pool = supply[0]
+				} else {
+					pool = supply[1]
+				}
+			} else if kind < 2 && !e.board.hard {
 				weight := 24 * len(supply[0])
 				if e.resources.IntN(weight+len(supply[1])) < weight {
 					pool = supply[0]

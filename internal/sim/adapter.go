@@ -29,7 +29,7 @@ func (e *Engine) Snapshot(ti int) game.Snapshot {
 		}
 		s.Mice = append(s.Mice, u.Mouse)
 		var view []point
-		if ti < e.our {
+		if ti < e.our || e.board.finals {
 			view = e.vision(u.Mouse)
 		} else {
 			for dy := -rivalSight; dy <= rivalSight; dy++ {
@@ -83,7 +83,14 @@ func (e *Engine) Snapshot(ti int) game.Snapshot {
 		}
 		for _, b := range e.board.bags[p] {
 			v := game.LootBag{Position: p}
-			if b.owner == ti {
+			reveal := b.owner == ti
+			if e.board.finals {
+				// Contents are local to the observer's team, not to the
+				// original owner. A dropped bag stays a marker at a distance.
+				j, occupied := e.occ[p]
+				reveal = occupied && e.units[j].live && e.units[j].team == ti
+			}
+			if reveal {
 				v.Coins, v.Cheese = b.Coins, b.Cheese
 				v.Boots, v.Belt, v.Armor, v.Cap = b.Boots, b.Belt, b.Armor, b.Cap
 			}

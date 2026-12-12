@@ -84,7 +84,7 @@ func (e *Engine) field(m game.Mouse, dynamic bool) []point {
 	side := point{-d[1], d[0]}
 	ahead := m.Position.Add(d)
 	_, blocked := e.occ[ahead]
-	if (!e.board.open(m.Position.Add(side)) || !e.board.open(m.Position.Sub(side))) && e.board.open(ahead) && !(dynamic && blocked) {
+	if !e.board.finals && (!e.board.open(m.Position.Add(side)) || !e.board.open(m.Position.Sub(side))) && e.board.open(ahead) && !(dynamic && blocked) {
 		points = e.cast(ahead, m.Facing, dynamic, points)
 	}
 	slices.SortFunc(points, comparePoint)
@@ -95,6 +95,11 @@ func (e *Engine) vision(m game.Mouse) []point {
 	static, ok := e.views[k]
 	if !ok {
 		static = e.field(m, false)
+		// Finals rivals share the full FoV, so caching all 350 mice's views
+		// for a round would keep hundreds of thousands of poses alive.
+		if e.board.finals && len(e.views) >= 4096 {
+			clear(e.views)
+		}
 		e.views[k] = static
 	}
 	for _, p := range static {
