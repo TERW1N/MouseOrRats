@@ -42,7 +42,7 @@ func (d *dispatch) fallbackFor(mice []game.Mouse) game.TickDecision {
 		if m.Speed > 0 {
 			for _, dir := range game.Directions {
 				q := m.Position.Add(dir.Delta())
-				if !movement.CanStep(m.Position, q, false) || claimed[q] || !d.canLand(m, q) || w.StepHazard(q, m.Equipment.Cap) || w.CautionDanger(m, q) {
+				if m.VulnerableToBall() && w.BallDangerSoft[q] && !d.bankLanding(m, q) || !movement.CanStep(m.Position, q, false) || claimed[q] || !d.canLand(m, q) || w.StepHazard(q, m.Equipment.Cap) || w.CautionDanger(m, q) {
 					continue
 				}
 				score := 4 * q.Dist(center)
@@ -82,7 +82,7 @@ func (d *dispatch) fallbackFor(mice []game.Mouse) game.TickDecision {
 			path = []game.Point{step}
 		}
 		softLanding := len(path) > 0 && (d.softDash(m, step) || w.CautionAt(step))
-		if m.Speed > 0 && (bestDamage > 0 || softLanding || len(path) == 0 && (!d.free(m, m.Position) || len(w.DashHits) > 0)) {
+		if m.Speed > 0 && (bestDamage > 0 || softLanding || len(path) == 0 && (!d.free(m, m.Position) || len(w.DashHits) > 0 || m.VulnerableToBall() && w.BallDangerSoft[m.Position])) {
 			// Cross a threatened or occupied neighbour to a safer landing.
 			if escape := d.escapePath(m, claimed); len(escape) > 0 {
 				path = escape
@@ -113,18 +113,18 @@ func (d *dispatch) fallbackFor(mice []game.Mouse) game.TickDecision {
 }
 
 func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.Point {
-	path := d.escapeAvoiding(m, claimed)
-	if len(path) == 0 && len(d.sharedSoft) > 0 && m.HP <= 75 && m.Equipment.Cap == 0 && !d.canSurviveHold(m) {
-		// If holding is lethal and the reserved uncertain sweep is the only
-		// way out, keep the hard hazards and relax this one reservation.
+	avoid := m.VulnerableToBall() && (len(d.w.BallDangerSoft) > 0 || len(d.sharedSoft) > 0)
+	path := d.escapeAvoiding(m, claimed, avoid)
+	if len(path) == 0 && avoid && !d.canSurviveHold(m) {
+		// Only a lethal hold justifies crossing the sole uncertain way out.
 		retry := *d
 		retry.sharedSoft = nil
-		return retry.escapeAvoiding(m, claimed)
+		return retry.escapeAvoiding(m, claimed, false)
 	}
 	return path
 }
 
-func (d *dispatch) escapeAvoiding(m game.Mouse, claimed map[game.Point]bool) []game.Point {
+func (d *dispatch) escapeAvoiding(m game.Mouse, claimed map[game.Point]bool, avoidSoft bool) []game.Point {
 	type node struct {
 		p             game.Point
 		parent, steps int
@@ -145,7 +145,7 @@ func (d *dispatch) escapeAvoiding(m game.Mouse, claimed map[game.Point]bool) []g
 		}
 		for _, dir := range game.Directions {
 			p := from.p.Add(dir.Delta())
-			if p == m.Position || !movement.CanStep(from.p, p, from.crossed) || d.w.StepHazard(p, m.Equipment.Cap) || d.w.CautionDanger(m, p) || d.sharedRisk(m, p) ||
+			if p == m.Position || avoidSoft && d.w.BallDangerSoft[p] || !movement.CanStep(from.p, p, from.crossed) || d.w.StepHazard(p, m.Equipment.Cap) || d.w.CautionDanger(m, p) || d.sharedRisk(m, p) ||
 				d.w.Grid[p].Kind == game.Unknown && d.blockedFog(p) {
 				continue
 			}
@@ -293,9 +293,18 @@ func (d *dispatch) waypoint(j *job) (game.Point, bool) {
 	steps := j.search.steps(j.target)
 	immediate := steps > 0 && steps <= m.Speed && (j.mode == "exit" || j.mode == "check candidate")
 	if j.mode == "loot" && steps <= m.Speed {
-		if steps > 0 && d.w.BallDangerHard[j.target] == 0 && !d.noSafeFacing(m, j.target) &&
-			d.safePath(j, j.search.path(j.target, m.Speed)) {
-			return j.target, true
+		if steps > 0 && d.w.BallDangerHard[j.target] == 0 && !d.noSafeFacing(m, j.target) {
+			if d.safePath(j, j.search.path(j.target, m.Speed)) {
+				return j.target, true
+			}
+			// The shortest approach can cross a sweep even when a longer
+			// covered route still reaches the same pickup this turn.
+			if m.VulnerableToBall() && len(d.w.BallDangerSoft) > 0 && !d.w.BallDangerSoft[j.target] {
+				d.bypass.build(d.nav, m, m.Speed, false, true, d.trailPenalty(m))
+				if d.safePath(j, d.bypass.path(j.target, m.Speed)) {
+					return j.target, true
+				}
+			}
 		}
 		d.release(j)
 		d.destination(j)
@@ -405,17 +414,26 @@ func (d *dispatch) gradient(j *job, index int) []game.Point {
 		return d.choosePrefix(j, index, goal, precise, avoidSoft)
 	}
 	best := choose(soft)
+	vulnerable := m.VulnerableToBall() && len(d.w.BallDangerSoft) > 0
+	if vulnerable && precise && goal == j.target && d.bankLanding(m, goal) && (!best.valid || best.end != goal) {
+		// Bank now if the sweep-free search could not reach the assigned exit.
+		if path := j.search.path(goal, m.Speed); len(path) > 0 && path[len(path)-1] == goal && d.safePath(j, path) {
+			return path
+		}
+	}
 	if soft && (!best.valid || best.tier >= lethalDashTier || best.tier >= 2 && d.free(m, m.Position) && !d.w.BallDangerSoft[m.Position]) {
 		// A ghost in the only forward corridor is a cost, never a permanent wall.
 		other := choose(false)
-		if other.valid && (!best.valid || other.tier < best.tier) {
+		// A distant ball must not disable unrelated caution fallback.
+		crosses := vulnerable && other.valid && other.facing == "" && (s.softSteps[other.parent] > 0 || d.w.BallDangerSoft[other.end])
+		if other.valid && !crosses && (!best.valid || other.tier < best.tier) {
 			best = other
 		} else {
 			best = choose(true) // Restore the parents belonging to the safe route.
 		}
 	}
 	if immediateLoot && (!best.valid || best.facing != "" || best.end != goal) {
-		// Preserve the assignment even when every route to it crosses soft fog.
+		// safePath still protects exposed mice along the whole pickup route.
 		path := j.search.path(goal, m.Speed)
 		if len(path) > 0 && !slices.ContainsFunc(path, d.w.CautionAt) && d.safePath(j, path) && d.unthreatenedLanding(m, path) {
 			return path

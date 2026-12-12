@@ -1,5 +1,15 @@
 package game
 
+import "slices"
+
+func (m Mouse) VulnerableToBall() bool {
+	return m.HP <= 75 && m.Equipment.Cap == 0
+}
+
+func (w *World) BankLanding(m Mouse, p Point) bool {
+	return m.Pocket.Coins > 0 && len(w.Confirmed) > 0 && (w.Grid[p].Kind == ExitConfirmed || slices.Contains(w.Confirmed, p))
+}
+
 // BallLegs splits a sweep at each change of direction. The turning point
 // belongs to the incoming leg. A ball blocked on both sides makes one contact.
 func BallLegs(path []Point, visit func([]Point)) {

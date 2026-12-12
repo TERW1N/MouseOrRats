@@ -429,7 +429,9 @@ func Test18532T655SecondWoundedAvoidsAlliedSoftSweep(t *testing.T) {
 	// Adjacent cells in one predicted sweep are dangerous even when two
 	// different loot assignments have noncolliding endpoints.
 	a, b := m("first", 1, 1, 0), m("second", 1, 2, 0)
-	a.HP, b.HP = 50, 50
+	// The first mouse can survive a hit and reserve the sweep.
+	// A wounded first mouse now avoids it even without a reservation.
+	a.HP, b.HP = 100, 50
 	a.Speed, b.Speed = 2, 2
 	w := ground(13, 6, a, b)
 	w.Size = &[2]int{13, 6}

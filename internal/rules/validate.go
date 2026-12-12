@@ -95,7 +95,12 @@ func ValidateAndSanitize(w *game.World, d game.TickDecision) (game.TickDecision,
 		if !w.UnsafeStop(m.Position) && !w.CautionDanger(m, m.Position) && (hit == 0 || a.Heal > 0 && hit < min(100, m.HP+50*a.Heal)) {
 			continue
 		}
-		if path := emergencyPath(w, m, actions); len(path) > 0 {
+		avoid := m.VulnerableToBall() && len(w.BallDangerSoft) > 0
+		path := emergencyPath(w, m, actions, avoid)
+		if avoid && len(path) == 0 {
+			path = emergencyPath(w, m, actions, false)
+		}
+		if len(path) > 0 {
 			actions[m.ID] = game.MouseAction{ID: m.ID, Path: path, Equip: a.Equip}
 			warnings = append(warnings, m.ID+": unsafe stationary landing")
 		}
@@ -166,8 +171,26 @@ func sanitize(w *game.World, m game.Mouse, a game.MouseAction) (game.MouseAction
 }
 
 func safeLanding(w *game.World, m game.Mouse, path []game.Point) []game.Point {
-	for len(path) > 0 && (w.CautionDanger(m, path[len(path)-1]) || w.UnsafeStop(path[len(path)-1]) || game.BallDamage(w.BallContacts(m.Position, path), m.Equipment.Cap) > 0) {
-		path = path[:len(path)-1]
+	// Recheck the actual landing after hard hazards or a collision shorten
+	// a banking command. Never turn an escape into a hold on a threat.
+	trimmed := false
+	for len(path) > 0 {
+		end := path[len(path)-1]
+		if w.CautionDanger(m, end) || w.UnsafeStop(end) || game.BallDamage(w.BallContacts(m.Position, path), m.Equipment.Cap) > 0 ||
+			trimmed && (w.DashDanger[end] || w.DashHits[end] != ([4]int{})) {
+			path = path[:len(path)-1]
+			continue
+		}
+		start := m.Position
+		if trimmed || !m.VulnerableToBall() || len(w.BallDangerSoft) == 0 || w.BankLanding(m, end) ||
+			w.Hazard(start, 0) || w.UnsafeStop(start) || w.CautionDanger(m, start) || w.BallDangerSoft[start] || w.DashDanger[start] || w.DashHits[start] != ([4]int{}) {
+			break
+		}
+		i := slices.IndexFunc(path, func(q game.Point) bool { return w.BallDangerSoft[q] })
+		if i < 0 {
+			break
+		}
+		path, trimmed = path[:i], true
 	}
 	return path
 }
@@ -175,7 +198,7 @@ func safeLanding(w *game.World, m game.Mouse, path []game.Point) []game.Point {
 // Only used after ordinary paths and endpoint collisions have been resolved.
 // Cross a cooling hatch when possible. Keep a survivable N+5 hatch landing
 // in reserve until every reachable safe stop has been considered.
-func emergencyPath(w *game.World, m game.Mouse, actions map[string]game.MouseAction) []game.Point {
+func emergencyPath(w *game.World, m game.Mouse, actions map[string]game.MouseAction, avoidSoft bool) []game.Point {
 	occupied := make(map[game.Point]bool)
 	for _, other := range w.Mice {
 		if other.ID == m.ID || other.HP <= 0 {
@@ -206,7 +229,7 @@ func emergencyPath(w *game.World, m game.Mouse, actions map[string]game.MouseAct
 		}
 		for _, dir := range game.Directions {
 			p := from.p.Add(dir.Delta())
-			if seen[p] || !movement.CanStep(from.p, p, from.crossed) || w.StepHazard(p, m.Equipment.Cap) || w.CautionDanger(m, p) {
+			if seen[p] || avoidSoft && w.BallDangerSoft[p] || !movement.CanStep(from.p, p, from.crossed) || w.StepHazard(p, m.Equipment.Cap) || w.CautionDanger(m, p) {
 				continue
 			}
 			path := append(slices.Clone(from.path), p)

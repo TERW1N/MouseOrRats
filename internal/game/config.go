@@ -24,7 +24,8 @@ type Weights struct {
 }
 type Config struct {
 	// Limit the shared survey work when multiple mice can continue on the local field.
-	MacroSquadBudget int `json:"macroSquadBudget,omitempty"`
+	MacroSquadBudget      int  `json:"macroSquadBudget,omitempty"`
+	AvoidMaskedBagDetours bool `json:"avoidMaskedBagDetours,omitempty"`
 	// A nil phase override inherits the common weights, including in legacy JSON.
 	BankWeights               *Weights `json:"bankWeights,omitempty"`
 	SurveyWeights             *Weights `json:"surveyWeights,omitempty"`

@@ -294,7 +294,7 @@ func incoming(hits [4]int, facing game.Dir, armored bool) int {
 }
 
 func (d *dispatch) bankLanding(m game.Mouse, p game.Point) bool {
-	return m.Pocket.Coins > 0 && len(d.w.Confirmed) > 0 && (d.w.Grid[p].Kind == game.ExitConfirmed || slices.Contains(d.w.Confirmed, p))
+	return d.w.BankLanding(m, p)
 }
 
 func (d *dispatch) softDash(m game.Mouse, p game.Point) bool {
@@ -947,10 +947,11 @@ func (d *dispatch) safePath(j *job, path []game.Point) bool {
 	if game.BallDamage(d.w.BallContacts(j.mouse.Position, path), j.mouse.Equipment.Cap) > 0 {
 		return false
 	}
+	avoidSweep := j.mouse.VulnerableToBall() && len(d.w.BallDangerSoft) > 0 && !d.bankLanding(j.mouse, path[len(path)-1])
 	movement := d.w.StepsFor(j.mouse)
 	from, crossed := j.mouse.Position, false
 	for i, p := range path {
-		if !movement.CanStep(from, p, crossed) || d.w.StepHazard(p, j.mouse.Equipment.Cap) || d.w.CautionDanger(j.mouse, p) || d.sharedRisk(j.mouse, p) ||
+		if avoidSweep && d.w.BallDangerSoft[p] || !movement.CanStep(from, p, crossed) || d.w.StepHazard(p, j.mouse.Equipment.Cap) || d.w.CautionDanger(j.mouse, p) || d.sharedRisk(j.mouse, p) ||
 			d.w.Grid[p].Kind == game.Unknown && (i+1 < len(path) || d.blockedFog(p)) {
 			return false
 		}
@@ -973,7 +974,7 @@ func (d *dispatch) move(index int) {
 				j.action.Path = d.gradient(j, index)
 			}
 		}
-		if len(j.action.Path) == 0 && j.action.Facing == "" && (!d.free(m, m.Position) || d.dashDamage(m, m.Position, m.Facing) > 0) {
+		if len(j.action.Path) == 0 && j.action.Facing == "" && (!d.free(m, m.Position) || d.dashDamage(m, m.Position, m.Facing) > 0 || m.VulnerableToBall() && d.w.BallDangerSoft[m.Position]) {
 			j.action.Path = d.escapePath(m, nil)
 			if j.spawn && len(j.action.Path) > 0 {
 				j.target = j.action.Path[len(j.action.Path)-1]
