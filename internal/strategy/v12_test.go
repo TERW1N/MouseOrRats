@@ -83,8 +83,8 @@ func TestPinchWallChangesAndGeometricExclusions(t *testing.T) {
 	}
 	wall(right, game.Wall)
 	n.sync(w, cfg)
-	if cost(q) != pinchUnknownCost || !n.mouseStep(w.StepsFor(game.Mouse{}), q.Add(p{0, -1}), q, n.index(q), false) {
-		t.Fatal("soft pinch", cost(q))
+	if cost(q) != pinchUnknownCost || !n.isPinch(n.index(q)) || n.mouseStep(w.StepsFor(game.Mouse{}), q.Add(p{0, -1}), q, n.index(q), false) {
+		t.Fatal("strict pinch", cost(q))
 	}
 	wall(left, game.Floor)
 	n.sync(w, cfg)

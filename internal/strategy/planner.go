@@ -31,16 +31,17 @@ type job struct {
 }
 
 type dispatch struct {
-	routes  map[string]*routeState
-	w       *game.World
-	cfg     game.Config
-	nav     *FlatNav
-	bypass  *localSearch
-	jobs    []job
-	ends    map[game.Point]string
-	targets map[game.Point]bool
-	leader  []game.Point
-	result  game.TickDecision
+	routes     map[string]*routeState
+	w          *game.World
+	cfg        game.Config
+	nav        *FlatNav
+	bypass     *localSearch
+	fieldReady bool
+	jobs       []job
+	ends       map[game.Point]string
+	targets    map[game.Point]bool
+	leader     []game.Point
+	result     game.TickDecision
 }
 
 func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) game.TickDecision {
@@ -75,6 +76,7 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 	if ctx.Err() != nil {
 		return fallback
 	}
+	d.fieldReady = true
 	if len(p.local) < len(w.Mice) {
 		p.local = make([]localSearch, len(w.Mice))
 	}
@@ -90,7 +92,7 @@ func (p *Planner) Decide(ctx context.Context, w *game.World, cfg game.Config) ga
 			(state == game.SpawnInside || state == game.SpawnUnknown && w.Grid[m.Position].Kind == game.Spawn)}
 		if r := j.route; r.hasEscapeGoal {
 			id := p.nav.index(r.escapeGoal)
-			if id < 0 || p.nav.cost[id] == 0 || p.nav.baseCost(id) == pinchUnknownCost {
+			if !p.nav.passable(id) {
 				r.hasEscapeGoal = false
 			}
 		}
@@ -296,17 +298,26 @@ func (d *dispatch) matchNearby(spawn bool) {
 		}
 		m, s := j.mouse, j.search
 		if spawn {
+			// With a proven exit in the local tree, advance to that exit
+			// even when a rear mouse needs two turns to cross the room.
+			rankLimit := outwardFog
+			for _, slot := range s.order[1:s.count] {
+				if s.crossed[slot] && d.w.Grid[s.point(int(slot))].Kind != game.Unknown {
+					rankLimit = confirmedOutside
+					break
+				}
+			}
 			for _, id := range s.order[1:s.count] {
 				if int(s.localDist[id]) > m.Speed {
 					break
 				}
 				p := s.point(int(id))
-				if d.spawnGoalRank(m, p) <= outwardFog && d.free(m, p) && d.safePath(j, s.path(p, m.Speed)) {
+				if d.spawnGoalRank(j, p) <= rankLimit && d.free(m, p) && d.safePath(j, s.path(p, m.Speed)) {
 					options[i] = append(options[i], p)
 				}
 			}
 			slices.SortStableFunc(options[i], func(a, b game.Point) int {
-				return d.compareSpawnGoals(m, a, b)
+				return d.compareSpawnGoals(j, a, b)
 			})
 		} else {
 			for _, p := range d.w.Confirmed {
@@ -704,7 +715,8 @@ func (d *dispatch) safePath(j *job, path []game.Point) bool {
 	movement := d.w.StepsFor(j.mouse)
 	from, crossed := j.mouse.Position, false
 	for i, p := range path {
-		if !movement.CanStep(from, p, crossed) || d.w.StepHazard(p, j.mouse.Equipment.Cap) || i+1 < len(path) && d.w.Grid[p].Kind == game.Unknown {
+		if !movement.CanStep(from, p, crossed) || d.w.StepHazard(p, j.mouse.Equipment.Cap) ||
+			d.w.Grid[p].Kind == game.Unknown && (i+1 < len(path) || d.blockedFog(p)) {
 			return false
 		}
 		from, crossed = p, crossed || movement.OutsideAt(p)

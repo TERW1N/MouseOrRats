@@ -15,32 +15,43 @@ const (
 	localRadius            = 25
 	bucketCount            = 1024 // Power of two, strictly greater than the largest edge (650 + 300).
 	spawnFlag              = 1 << 15
+	pinchFlag              = 1 << 16
 	unreachable      int32 = math.MaxInt32
 )
 
 // FlatNav belongs to one planner. A blocked one-cell halo lets the wave visit
 // four neighbours without wrapping across rows or checking map coordinates.
 type FlatNav struct {
-	world                 *game.World
-	round                 string
-	version               uint64
-	origin, center        game.Point
-	width, height, stride int
-	radius                float64
-	pinchCenter           game.Point
-	pinchRadius           float64
-	cellKind              []game.CellKind
-	cost                  []int32 // Entry cost and spawnFlag. Zero is impassable.
-	dist                  []int32 // Starts as a copy of cost. Discovered cells hold -(distance+1).
-	gen                   uint32
-	buckets               [bucketCount][]int32
-	settledThrough        int32
-	goals                 []game.Point
-	mouseCells            []int
-	activeTraps           map[game.Point]bool
-	fogRefresh            []int
-	key, cachedKey        waveKey
-	cached                bool
+	world                                          *game.World
+	round                                          string
+	version                                        uint64
+	origin, center                                 game.Point
+	width, height, stride                          int
+	radius                                         float64
+	pinchCenter                                    game.Point
+	pinchRadius                                    float64
+	cellKind                                       []game.CellKind
+	cost                                           []int32 // Entry weight plus spawnFlag and pinchFlag. Zero is impassable.
+	dist                                           []int32 // Starts as a copy of cost. Discovered cells hold -(distance+1).
+	gen                                            uint32
+	buckets                                        [bucketCount][]int32
+	settledThrough                                 int32
+	goals                                          []game.Point
+	mouseCells                                     []int
+	activeTraps                                    map[game.Point]bool
+	fogRefresh                                     []int
+	key, cachedKey                                 waveKey
+	cached                                         bool
+	exhausted, relaxedPinch, extended              bool
+	pinchSeeds                                     []pinchSeed // First strict offers, in nondecreasing distance order.
+	probeQueue                                     []int
+	pinchState                                     []uint8 // For this exhausted field: probed component or continuation cell.
+	continuations, probes, waveVisits, probeVisits uint64
+}
+
+type pinchSeed struct {
+	cell     int
+	distance int32
 }
 
 type waveKey struct {
@@ -48,6 +59,7 @@ type waveKey struct {
 	mapVersion                                 uint64
 	mapSize                                    [2]int
 	goalsHash, cfgWeightsHash, activeTrapsHash uint64
+	relaxedPinch                               bool
 }
 
 const hashOffset uint64 = 14695981039346656037
@@ -142,8 +154,8 @@ func (n *FlatNav) syncActiveTraps(w *game.World, full bool) uint64 {
 	return trapsHash
 }
 
-func (n *FlatNav) sync(w *game.World, cfg game.Config) {
-	center, radius := w.Estimate.Center, w.Estimate.Radius
+func navigationArea(w *game.World, cfg game.Config) (center game.Point, radius float64) {
+	center, radius = w.Estimate.Center, w.Estimate.Radius
 	size := w.MapSize()
 	if len(w.Confirmed) > 0 && w.Estimate.Method != "arena size" {
 		lo, hi := game.ExitBounds(w.Confirmed)
@@ -161,6 +173,12 @@ func (n *FlatNav) sync(w *game.World, cfg game.Config) {
 	if radius <= 0 {
 		radius = cfg.InitialRadius
 	}
+	return center, radius
+}
+
+func (n *FlatNav) sync(w *game.World, cfg game.Config) {
+	center, radius := navigationArea(w, cfg)
+	size := w.MapSize()
 	pinchCenter, pinchRadius := center, radius
 	if size != [2]int{} {
 		pinchCenter, pinchRadius = game.Point{size[0] / 2, size[1] / 2}, float64(min(size[0], size[1])/2)
@@ -272,11 +290,12 @@ func (n *FlatNav) sync(w *game.World, cfg game.Config) {
 		}
 	} else {
 		// Remember every member of an old pocket before an opening can join
-		// it to a large fog region (the new flood stops at its seventh cell).
+		// it to a large fog region (the new flood stops at its thirteenth cell).
 		n.fogRefresh = n.fogRefresh[:0]
 		for _, p := range w.DirtyCells {
 			i := n.index(p)
-			if i < 0 || n.cellKind[i] == w.Grid[p].Kind {
+			kind := w.Grid[p].Kind
+			if i < 0 || n.cellKind[i] == kind {
 				continue
 			}
 			// Diagonals can change whether an open W ? W shadow belongs to
@@ -284,8 +303,10 @@ func (n *FlatNav) sync(w *game.World, cfg game.Config) {
 			for _, off := range [...]int{0, -n.stride, 1, n.stride, -1, -n.stride - 1, -n.stride + 1, n.stride - 1, n.stride + 1} {
 				j := i + off
 				n.fogRefresh = append(n.fogRefresh, j)
-				if n.cellKind[j] == game.Unknown && n.baseCost(j) == pinchUnknownCost {
-					var old [6]int
+				// A newly unknown tile can also turn a previously unflagged
+				// small component into open fog with individual W ? W shadows.
+				if n.cost[j]&pinchFlag != 0 || kind == game.Unknown && n.cellKind[j] == game.Unknown && n.cost[j] != 0 {
+					var old [12]int
 					if count := n.fogComponent(j, &old); count > 0 {
 						n.fogRefresh = append(n.fogRefresh, old[:count]...)
 					}
@@ -307,14 +328,60 @@ func (n *FlatNav) sync(w *game.World, cfg game.Config) {
 }
 
 func (n *FlatNav) pinchInterior(i int) bool {
-	d := n.point(i).Sub(n.pinchCenter)
-	r := n.pinchRadius - 25
+	return pinchInterior(n.point(i), n.pinchCenter, n.pinchRadius)
+}
+
+func pinchInterior(p, center game.Point, radius float64) bool {
+	d := p.Sub(center)
+	r := radius - 25
 	return r > 0 && float64(d[0]*d[0]+d[1]*d[1]) < r*r &&
 		max(d[0], -d[0], d[1], -d[1]) > game.ExitSize/2+1
 }
 
-// Returns zero immediately on discovery of a seventh cell or open map edge.
-func (n *FlatNav) fogComponent(start int, cells *[6]int) int {
+// The deadline command precedes global sync. For its few unknown endpoints
+// use exactly the same pocket classifier on a bounded patch of current cells.
+// Twelve edges from the query cover every possible member plus its neighbours.
+func (d *dispatch) blockedFog(p game.Point) bool {
+	n, w := d.nav, d.w
+	if d.fieldReady {
+		return !n.passable(n.index(p))
+	}
+	size := w.MapSize()
+	var center game.Point
+	var radius float64
+	if size != [2]int{} {
+		center, radius = game.Point{size[0] / 2, size[1] / 2}, float64(min(size[0], size[1])/2)
+	} else {
+		center, radius = navigationArea(w, d.cfg)
+	}
+	if !pinchInterior(p, center, radius) {
+		return false
+	}
+	if n != nil && n.world == w && n.round == w.RoundID && n.key.mapSize == size && n.version == w.GridVersion &&
+		len(w.DirtyCells) == 0 && n.pinchCenter == center && n.pinchRadius == radius {
+		i := n.index(p)
+		return i >= 0 && n.isPinch(i)
+	}
+	const reach, stride = 12, 27
+	var kinds [stride * stride]game.CellKind
+	var costs [stride * stride]int32
+	origin := p.Sub(game.Point{reach, reach})
+	patch := FlatNav{origin: origin, width: 2*reach + 1, height: 2*reach + 1, stride: stride,
+		pinchCenter: center, pinchRadius: radius, cellKind: kinds[:], cost: costs[:]}
+	for y := 0; y < patch.height; y++ {
+		for x := 0; x < patch.width; x++ {
+			i := (y+1)*stride + x + 1
+			kinds[i] = w.Grid[origin.Add(game.Point{x, y})].Kind
+			costs[i] = fogCost
+		}
+	}
+	i := patch.index(p)
+	patch.refreshFog(i)
+	return patch.isPinch(i)
+}
+
+// Returns zero immediately on discovery of a thirteenth cell or open map edge.
+func (n *FlatNav) fogComponent(start int, cells *[12]int) int {
 	cells[0] = start
 	count := 1
 	for k := 0; k < count; k++ {
@@ -381,7 +448,7 @@ func (n *FlatNav) refreshFog(i int) {
 	if n.cellKind[i] != game.Unknown || n.cost[i] == 0 || !n.pinchInterior(i) {
 		return
 	}
-	var cells [6]int
+	var cells [12]int
 	count := n.fogComponent(i, &cells)
 	cost := int32(fogCost)
 	if count == 0 {
@@ -391,21 +458,25 @@ func (n *FlatNav) refreshFog(i int) {
 			side, along := axes[0], axes[1]
 			flanked := func(j int) bool { return n.cellKind[j-side] == game.Wall && n.cellKind[j+side] == game.Wall }
 			if flanked(i) && !flanked(i-along) && !flanked(i+along) {
-				cost = pinchUnknownCost
+				cost = pinchFlag | pinchUnknownCost
 			}
 		}
 		count = 1
 	} else if n.closedPocket(cells[:count]) {
-		cost = pinchUnknownCost
+		cost = pinchFlag | pinchUnknownCost
 	}
 	for _, j := range cells[:count] {
-		n.cost[j] += cost - n.baseCost(j)
+		n.cost[j] = cost
+		if n.activeTraps[n.point(j)] {
+			n.cost[j] += trapPenalty
+		}
 	}
 }
 
 func (n *FlatNav) distance(i int) int32 {
 	if i >= 0 {
-		if d := -n.dist[i] - 1; d >= 0 && d <= n.settledThrough {
+		if d := -n.dist[i] - 1; d >= 0 && d <= n.settledThrough &&
+			(!n.extended || n.relaxedPinch || n.pinchState[i] != pinchReached) {
 			return d
 		}
 	}
@@ -433,7 +504,11 @@ func (n *FlatNav) sources(w *game.World) {
 	}
 }
 
-func (n *FlatNav) entryCost(i int) int32 { return n.cost[i] &^ spawnFlag }
+func (n *FlatNav) isPinch(i int) bool { return n.cost[i]&pinchFlag != 0 }
+func (n *FlatNav) passable(i int) bool {
+	return uint(i) < uint(len(n.cost)) && n.cost[i] != 0 && (n.relaxedPinch || !n.isPinch(i))
+}
+func (n *FlatNav) entryCost(i int) int32 { return n.cost[i] &^ (spawnFlag | pinchFlag) }
 
 func (n *FlatNav) baseCost(i int) int32 {
 	cost := n.entryCost(i)
@@ -454,7 +529,12 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 		h = hashPoint(h, p)
 	}
 	n.key.goalsHash = h
+	n.key.relaxedPinch = n.relaxedPinch
 	if n.cached && n.key == n.cachedKey {
+		if n.exhausted {
+			n.selectPinchMode(ctx, w)
+			return
+		}
 		covered := true
 		for _, m := range w.Mice {
 			if m.HP > 0 && n.distance(n.index(m.Position)) == unreachable {
@@ -467,6 +547,10 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 		}
 	}
 	n.cached = false
+	n.relaxedPinch, n.extended = false, false
+	n.key.relaxedPinch = false
+	n.pinchSeeds = n.pinchSeeds[:0]
+	n.pinchState = n.pinchState[:0]
 	n.gen++
 	if n.gen == 0 {
 		n.gen = 1
@@ -480,6 +564,11 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 	for _, p := range n.goals {
 		i := n.index(p)
 		if i < 0 || n.dist[i] <= 0 {
+			continue
+		}
+		if n.isPinch(i) {
+			n.dist[i] = 0
+			n.pinchSeeds = append(n.pinchSeeds, pinchSeed{i, 0})
 			continue
 		}
 		n.dist[i] = -1
@@ -498,11 +587,113 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 	if len(n.mouseCells) == 0 {
 		limit = localRadius * floorCost
 	}
+	n.exhausted = n.settle(ctx, w, queued, limit, nil)
+	if ctx.Err() != nil {
+		return
+	}
+	n.cachedKey, n.cached = n.key, true
+	if n.exhausted {
+		n.selectPinchMode(ctx, w)
+	}
+}
+
+const (
+	pinchProbed = 1 + iota
+	pinchReached
+)
+
+// Once strict Dial drains, a zero in dist at a traversable pinch is exactly
+// its boundary. Search only the missing mouse's component. A failed probe
+// marks the whole component, so even a different mouse or position is free.
+func (n *FlatNav) reachesPinchBoundary(ctx context.Context, start int) bool {
+	if len(n.pinchState) == 0 {
+		if cap(n.pinchState) < len(n.cost) {
+			n.pinchState = make([]uint8, len(n.cost))
+		} else {
+			n.pinchState = n.pinchState[:len(n.cost)]
+			clear(n.pinchState)
+		}
+	}
+	if n.pinchState[start] == pinchProbed {
+		return false
+	}
+	n.probes++
+	n.probeQueue = append(n.probeQueue[:0], start)
+	n.pinchState[start] = pinchProbed
+	for k := 0; k < len(n.probeQueue); k++ {
+		if k&255 == 0 && ctx.Err() != nil {
+			return false
+		}
+		i := n.probeQueue[k]
+		n.probeVisits++
+		if n.dist[i] == 0 && n.isPinch(i) {
+			return true
+		}
+		for _, off := range [...]int{-n.stride, 1, n.stride, -1} {
+			j := i + off
+			if n.cost[j] != 0 && n.cellKind[j] != game.Spawn && n.dist[j] >= 0 && n.pinchState[j] == 0 {
+				n.pinchState[j] = pinchProbed
+				n.probeQueue = append(n.probeQueue, j)
+			}
+		}
+	}
+	return false
+}
+
+func (n *FlatNav) selectPinchMode(ctx context.Context, w *game.World) {
+	n.relaxedPinch = false
+	if len(n.pinchSeeds) > 0 {
+		for _, m := range w.Mice {
+			i := n.index(m.Position)
+			state := w.MouseSpawn[m.ID]
+			if m.HP <= 0 || i < 0 || n.cost[i] == 0 || state == game.SpawnInside ||
+				state == game.SpawnUnknown && n.cellKind[i] == game.Spawn || n.distance(i) != unreachable {
+				continue
+			}
+			if n.extended {
+				if n.pinchState[i] == pinchReached {
+					n.relaxedPinch = true
+					break
+				}
+			} else if n.reachesPinchBoundary(ctx, i) {
+				n.continuations++
+				n.relaxedPinch = true
+				for _, s := range n.pinchSeeds {
+					n.dist[s.cell] = n.cost[s.cell]
+				}
+				n.mouseCells = n.mouseCells[:0]
+				n.extended = n.settle(ctx, w, 0, unreachable, n.pinchSeeds)
+				break
+			}
+		}
+	}
+	n.key.relaxedPinch = n.relaxedPinch
+	n.cachedKey, n.cached = n.key, ctx.Err() == nil
+}
+
+// Continue the same field: a boundary seed becomes eligible at its strict
+// distance, then pays its own entry weight. Feeding seeds in time order keeps
+// distant offers out of earlier Dial revolutions. Strict labels stay final.
+func (n *FlatNav) settle(ctx context.Context, w *game.World, queued int, limit int32, seeds []pinchSeed) bool {
 	offsets := [4]int{-n.stride, 1, n.stride, -1}
 	dist := n.dist
-	for current := int32(1); queued > 0 && current <= limit; current++ {
+	for current := int32(1); (queued > 0 || len(seeds) > 0) && current <= limit; current++ {
+		if queued == 0 {
+			current = seeds[0].distance
+		}
 		if current&63 == 0 && ctx.Err() != nil {
-			return
+			return false
+		}
+		for len(seeds) > 0 && seeds[0].distance == current {
+			i := seeds[0].cell
+			seeds = seeds[1:]
+			if dist[i] > 0 {
+				dist[i] = -current - 1
+				n.pinchState[i] = pinchReached
+				b := (current + n.entryCost(i)) & (bucketCount - 1)
+				n.buckets[b] = append(n.buckets[b], int32(i))
+				queued++
+			}
 		}
 		b := current & (bucketCount - 1)
 		batch := n.buckets[b]
@@ -510,12 +701,21 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 			continue
 		}
 		queued -= len(batch)
+		n.waveVisits += uint64(len(batch))
 		// Most offers go into precisely these two buckets. Accumulate
 		// their tails locally instead of writing slice headers per cell.
 		floorBucket, fogBucket := (current+floorCost)&(bucketCount-1), (current+fogCost)&(bucketCount-1)
 		floor, fog := n.buckets[floorBucket], n.buckets[fogBucket]
 		offer := func(j int, weight int32) {
+			if weight&pinchFlag != 0 && !n.relaxedPinch {
+				dist[j] = 0
+				n.pinchSeeds = append(n.pinchSeeds, pinchSeed{j, current})
+				return
+			}
 			dist[j] = -current - 1
+			if n.relaxedPinch {
+				n.pinchState[j] = pinchReached
+			}
 			v := int32(j)
 			switch weight {
 			case fogCost:
@@ -527,8 +727,8 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 			default:
 				if weight&spawnFlag != 0 {
 					v = ^v
-					weight &^= spawnFlag
 				}
+				weight &^= spawnFlag | pinchFlag
 				dest := (current + weight) & (bucketCount - 1)
 				n.buckets[dest] = append(n.buckets[dest], v)
 			}
@@ -563,7 +763,7 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 			}
 		}
 		n.buckets[floorBucket], n.buckets[fogBucket], n.buckets[b] = floor, fog, batch[:0]
-		n.settledThrough = current
+		n.settledThrough = max(n.settledThrough, current)
 		if len(n.mouseCells) > 0 {
 			waiting := n.mouseCells[:0]
 			for _, i := range n.mouseCells {
@@ -577,10 +777,5 @@ func (n *FlatNav) wave(ctx context.Context, w *game.World) {
 			}
 		}
 	}
-	n.cachedKey, n.cached = n.key, len(n.mouseCells) == 0 && ctx.Err() == nil
-}
-
-func (n *FlatNav) mouseStep(s game.MouseSteps, from, to game.Point, id int, crossed bool) bool {
-	// The halo and circular fog mask also exclude off-board probes.
-	return uint(id) < uint(len(n.cost)) && n.cost[id] != 0 && s.CanEnter(from, to, n.cellKind[id], crossed)
+	return queued == 0
 }

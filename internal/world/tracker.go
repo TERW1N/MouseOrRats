@@ -70,6 +70,7 @@ type Tracker struct {
 	CoinsDelivered       int
 	Spawns               []game.Point
 	sites                []spawnSite
+	nextSpawnGroup       int
 	prior                game.Estimate
 	rim                  map[int]game.Point
 	border               []game.Point
@@ -278,6 +279,12 @@ func (t *Tracker) UpdateTimed(s game.Snapshot, now, end time.Time, cfg game.Conf
 			// Immunity is positive proof that the mouse has left the room.
 			w.SetCell(m.Position, game.Cell{Kind: game.Floor, LastSeenTurn: s.TurnNo})
 			t.Spawns = slices.DeleteFunc(t.Spawns, func(p game.Point) bool { return p == m.Position })
+			for i := range t.sites {
+				s := &t.sites[i]
+				if s.group == c.SpawnGroup {
+					s.cells = slices.DeleteFunc(s.cells, func(p game.Point) bool { return p == m.Position })
+				}
+			}
 		}
 	}
 	t.observeExitCells(s.EvacuationCells, sizeChanged)
@@ -933,9 +940,19 @@ func (t *Tracker) applyRespawn(l spawnLog) {
 	if before.turn == t.tripStartTurn {
 		i--
 	}
+	var cohort []game.Mouse
 	for _, m := range t.arenaTimes[i].mice {
 		if freshMouse(m) && (t.World.MapSize() == [2]int{} || t.onRim(m.Position)) {
-			t.confirmOccupancy(m.ID, m.Position, i)
+			if !t.currentSpawnLife(m.ID, i) {
+				m.ID = "" // A later life must keep its own birth cell.
+			}
+			cohort = append(cohort, m)
+		}
+	}
+	t.confirmCohort(cohort)
+	for _, m := range cohort {
+		if m.ID != "" {
+			t.updateOccupancy(m.ID, m.Position, i)
 		}
 	}
 }
@@ -966,14 +983,22 @@ func (t *Tracker) startTripAfterGap(index, count int) {
 	}
 }
 
+func (t *Tracker) currentSpawnLife(id string, index int) bool {
+	return t.mouseLife[id].startTurn <= t.arenaTimes[index].turn &&
+		slices.ContainsFunc(t.World.Mice, func(m game.Mouse) bool { return m.ID == id && m.HP > 0 })
+}
+
 func (t *Tracker) confirmOccupancy(id string, p game.Point, index int) {
-	w := &t.World
-	if t.mouseLife[id].startTurn > t.arenaTimes[index].turn ||
-		!slices.ContainsFunc(w.Mice, func(m game.Mouse) bool { return m.ID == id && m.HP > 0 }) {
+	if !t.currentSpawnLife(id, index) {
 		t.observeSpawn(p)
 		return
 	}
 	t.confirmRoom(id, p)
+	t.updateOccupancy(id, p, index)
+}
+
+func (t *Tracker) updateOccupancy(id string, p game.Point, index int) {
+	w := &t.World
 	if t.mouseLife[id].exited || w.Grid[p].Kind != game.Spawn {
 		return
 	}

@@ -44,6 +44,9 @@ func (d *dispatch) fallback() game.TickDecision {
 					radial = delta[0]*delta[0] + delta[1]*delta[1]
 				}
 				if w.Grid[q].Kind == game.Unknown {
+					if d.blockedFog(q) {
+						continue
+					}
 					score += 2
 				}
 				if w.BallDangerSoft[q] && m.Equipment.Cap == 0 {
@@ -119,7 +122,8 @@ func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.
 		}
 		for _, dir := range game.Directions {
 			p := from.p.Add(dir.Delta())
-			if p == m.Position || !movement.CanStep(from.p, p, from.crossed) || d.w.StepHazard(p, m.Equipment.Cap) {
+			if p == m.Position || !movement.CanStep(from.p, p, from.crossed) || d.w.StepHazard(p, m.Equipment.Cap) ||
+				d.w.Grid[p].Kind == game.Unknown && d.blockedFog(p) {
 				continue
 			}
 			// The fallback tree can cross two different ball legs with a cap.
@@ -237,12 +241,12 @@ func (n *FlatNav) forwardView(end, delta, side int, downhill bool) (bonus int, o
 	i := end
 	for range 10 {
 		i += delta
-		if n.cost[i] == 0 {
+		if !n.passable(i) {
 			break
 		}
 		if n.cellKind[i] == game.Unknown ||
-			n.cost[i+side] != 0 && n.cellKind[i+side] == game.Unknown ||
-			n.cost[i-side] != 0 && n.cellKind[i-side] == game.Unknown {
+			n.passable(i+side) && n.cellKind[i+side] == game.Unknown ||
+			n.passable(i-side) && n.cellKind[i-side] == game.Unknown {
 			return bonus + 2, downhill
 		}
 	}
@@ -329,6 +333,9 @@ func (d *dispatch) bypassWaypoint(m game.Mouse) (game.Point, bool) {
 	for _, slot := range s.order[1:s.count] {
 		q := s.point(int(slot))
 		i := n.index(q)
+		if !n.passable(i) {
+			continue
+		}
 		left, steps := n.distance(i), int(s.localDist[slot])
 		// Rejoin the field outside the local search, reach a source, or
 		// reveal a new frontier. An interior dead end certifies none of these.
@@ -573,7 +580,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 				score += int64(contacts * 90)
 			}
 			if fog {
-				if n.baseCost(id) == pinchUnknownCost {
+				if n.isPinch(id) {
 					score += 4 * (pinchUnknownCost - fogCost)
 				}
 				score += 5 + 4*int64(penalty)
@@ -618,7 +625,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 				continue
 			}
 			ahead := id + delta
-			downhill := n.cost[ahead] != 0 && (n.distance(ahead) < n.distance(id) || distance(ahead, q.Add(game.Directions[dir].Delta())) < cost)
+			downhill := n.passable(ahead) && (n.distance(ahead) < n.distance(id) || distance(ahead, q.Add(game.Directions[dir].Delta())) < cost)
 			bonus, opens := n.forwardView(id, delta, offsets[(dir+1)%4], downhill)
 			_, visited := d.w.Visits[q]
 			if tier < lethalDashTier && cautious && !fog && !visited && opens && cost <= originCost {
@@ -648,7 +655,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 		for dir, delta := range offsets {
 			ahead := start + delta
 			face := game.Directions[dir]
-			if n.cost[ahead] == 0 || d.dashDamage(m, m.Position, face) > 0 {
+			if !n.passable(ahead) || d.dashDamage(m, m.Position, face) > 0 {
 				continue
 			}
 			if _, opens := n.forwardView(start, delta, offsets[(dir+1)%4], distance(ahead, m.Position.Add(face.Delta())) < originCost); opens {

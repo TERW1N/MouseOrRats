@@ -2,6 +2,51 @@ package game
 
 import "testing"
 
+func TestRoom215DoorBeforeGap(t *testing.T) {
+	m := Mouse{ID: "89726b", Position: Point{18, 317}}
+	w := &World{Grid: make(Grid), MouseSpawn: map[string]SpawnState{m.ID: SpawnInside},
+		MouseSpawnGroup: map[string]int{m.ID: 215}, MouseSpawnStart: map[string]Point{m.ID: m.Position}}
+	for x := 19; x <= 27; x++ {
+		w.Grid[Point{x, 318}] = Cell{Kind: Floor}
+	}
+	for _, q := range []Point{m.Position, {19, 318}, {23, 318}, {25, 318}, {26, 318}, {27, 315}, {27, 321}} {
+		w.Grid[q] = Cell{Kind: Spawn, SpawnGroup: 215}
+	}
+	for x := 21; x <= 26; x++ {
+		w.Grid[Point{x, 317}], w.Grid[Point{x, 319}] = Cell{Kind: Wall}, Cell{Kind: Wall}
+	}
+	s := w.StepsFor(m)
+	for x := 20; x < 23; x++ {
+		q := Point{x, 318}
+		if !s.RoomGap(q) || s.OutsideAt(q) {
+			t.Fatal("crossed before the door", q)
+		}
+	}
+	door, outside := Point{26, 318}, Point{27, 318}
+	crossed := s.OutsideAt(outside)
+	if !s.nearRoom(outside) || s.RoomGap(outside) || !crossed || !s.CanStep(door, outside, false) || s.CanStep(outside, door, crossed) {
+		t.Fatal("flanked doorway lost to perpendicular gap or allowed same-turn reentry")
+	}
+	w.MouseSpawn[m.ID], m.Position = SpawnOutside, outside
+	if w.StepsFor(m).CanStep(outside, door, false) {
+		t.Fatal("27 → 26 allowed next turn")
+	}
+	w.Grid[Point{30, 318}] = Cell{Kind: Spawn, SpawnGroup: 215}
+	w.Grid[Point{27, 319}] = Cell{Kind: Floor}
+	if s.RoomGap(outside) || !w.StepsFor(m).CanStep(Point{28, 318}, outside, false) {
+		t.Fatal("collinear markers concealed the observed opening")
+	}
+	delete(w.Grid, Point{30, 318})
+	w.Grid[Point{27, 319}], w.Grid[Point{27, 317}] = Cell{Kind: Wall}, Cell{Kind: Wall}
+	if !w.StepsFor(m).CanStep(Point{28, 318}, outside, false) {
+		t.Fatal("inferred a second door on the exterior tile")
+	}
+	w.Grid[Point{17, 310}], w.Grid[Point{24, 310}] = Cell{Kind: Spawn, SpawnGroup: 215}, Cell{Kind: Spawn, SpawnGroup: 215}
+	if s.RoomGap(Point{22, 310}) {
+		t.Fatal("gap limit grew beyond six")
+	}
+}
+
 func TestRoomGapBetweenDistantMarkers(t *testing.T) {
 	for _, axis := range []Point{{1, 0}, {0, 1}} {
 		w := &World{Grid: make(Grid), MouseSpawn: map[string]SpawnState{"m": SpawnInside},

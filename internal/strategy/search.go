@@ -7,6 +7,10 @@ const localWidth = 2*localRadius + 3
 const localSize = localWidth * localWidth
 const localStart = localSize / 2
 
+func (n *FlatNav) mouseStep(s game.MouseSteps, from, to game.Point, id int, crossed bool) bool {
+	return n.passable(id) && s.CanEnter(from, to, n.cellKind[id], crossed)
+}
+
 type localSearch struct {
 	center                 game.Point
 	localDist, localParent [localSize]int32

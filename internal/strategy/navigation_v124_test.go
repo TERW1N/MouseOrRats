@@ -126,7 +126,10 @@ func TestBypassWaypointChargesPinchedFog(t *testing.T) {
 	n.settledThrough = 100
 	n.dist[n.index(shadow)], n.dist[n.index(open)] = -41, -101
 	d := dispatch{w: w, nav: &n, bypass: &localSearch{}}
-	if goal, ok := d.bypassWaypoint(mouse); !ok || goal != open {
-		t.Fatalf("selected %v, want ordinary fog %v", goal, open)
+	for _, relaxed := range []bool{false, true} {
+		n.relaxedPinch = relaxed
+		if goal, ok := d.bypassWaypoint(mouse); !ok || goal != open {
+			t.Fatalf("relaxed %t: selected %v, want ordinary fog %v", relaxed, goal, open)
+		}
 	}
 }

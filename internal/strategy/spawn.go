@@ -7,7 +7,8 @@ import (
 )
 
 const (
-	outsideFloor = iota
+	confirmedOutside = iota
+	outsideFloor
 	outwardFog
 	otherFrontier
 	roomCell
@@ -15,8 +16,12 @@ const (
 
 // Settled non-room floor has a route to the maze without entering a spawn
 // tile. The reverse field need never reach the mouse itself.
-func (d *dispatch) spawnGoalRank(m game.Mouse, p game.Point) int {
+func (d *dispatch) spawnGoalRank(j *job, p game.Point) int {
+	m := j.mouse
 	kind := d.w.Grid[p].Kind
+	if slot := j.search.slot(p); slot >= 0 && j.search.crossed[slot] && kind != game.Unknown {
+		return confirmedOutside
+	}
 	if kind == game.Floor && d.w.StepsFor(m).RoomGap(p) {
 		return roomCell
 	}
@@ -34,8 +39,8 @@ func (d *dispatch) spawnGoalRank(m game.Mouse, p game.Point) int {
 	return roomCell
 }
 
-func (d *dispatch) compareSpawnGoals(m game.Mouse, a, b game.Point) int {
-	if order := cmp.Compare(d.spawnGoalRank(m, a), d.spawnGoalRank(m, b)); order != 0 {
+func (d *dispatch) compareSpawnGoals(j *job, a, b game.Point) int {
+	if order := cmp.Compare(d.spawnGoalRank(j, a), d.spawnGoalRank(j, b)); order != 0 {
 		return order
 	}
 	if order := cmp.Compare(d.nav.distance(d.nav.index(a)), d.nav.distance(d.nav.index(b))); order != 0 {
@@ -44,7 +49,7 @@ func (d *dispatch) compareSpawnGoals(m game.Mouse, a, b game.Point) int {
 	if order := cmp.Compare(a.Dist(d.nav.center), b.Dist(d.nav.center)); order != 0 {
 		return order
 	}
-	if start, ok := d.w.MouseSpawnStart[m.ID]; ok {
+	if start, ok := d.w.MouseSpawnStart[j.mouse.ID]; ok {
 		return cmp.Compare(b.Dist(start), a.Dist(start))
 	}
 	return 0
@@ -68,13 +73,13 @@ func (d *dispatch) leaveSpawn(j *job) []game.Point {
 	bestRank, bestSteps := roomCell+1, localRadius+1
 	for _, slot := range s.order[1:s.count] {
 		q := s.point(int(slot))
-		rank, steps := d.spawnGoalRank(m, q), int(s.localDist[slot])
+		rank, steps := d.spawnGoalRank(j, q), int(s.localDist[slot])
 		if rank > bestRank {
 			continue
 		}
 		if rank == bestRank {
 			if rank < roomCell {
-				if steps > bestSteps || steps == bestSteps && d.compareSpawnGoals(m, q, bestGoal) >= 0 {
+				if steps > bestSteps || steps == bestSteps && d.compareSpawnGoals(j, q, bestGoal) >= 0 {
 					continue
 				}
 			} else if q.Dist(d.nav.center) >= bestGoal.Dist(d.nav.center) {

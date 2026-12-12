@@ -102,7 +102,7 @@ func TestCircularFogAndConservativePocketUpdates(t *testing.T) {
 	pocket(w, 60, 70, 2, 2)
 	pocket(w, 85, 70, 3, 2)
 	pocket(w, 95, 70, 4, 2)
-	pocket(w, 50, 85, 7, 1)
+	pocket(w, 50, 85, 13, 1)
 	pocket(w, 50, 80, 3, 1)
 	w.SetCell(p{85, 69}, game.Cell{Kind: game.Floor})
 	w.SetCell(p{86, 69}, game.Cell{Kind: game.Floor})
@@ -117,11 +117,11 @@ func TestCircularFogAndConservativePocketUpdates(t *testing.T) {
 	sync()
 	cost(p{0, 0}, floorCost)
 	for _, q := range []p{{52, 70}, {52, 71}, {60, 70}, {60, 71}, {61, 70}, {61, 71}, {87, 71}} {
-		cost(q, pinchUnknownCost)
+		cost(q, pinchFlag|pinchUnknownCost)
 	}
-	cost(p{95, 70}, fogCost)
-	cost(p{98, 71}, fogCost)
-	for x := 50; x < 57; x++ {
+	cost(p{95, 70}, pinchFlag|pinchUnknownCost)
+	cost(p{98, 71}, pinchFlag|pinchUnknownCost)
+	for x := 50; x < 63; x++ {
 		cost(p{x, 85}, fogCost)
 	}
 	cost(p{51, 80}, fogCost)
@@ -134,7 +134,7 @@ func TestCircularFogAndConservativePocketUpdates(t *testing.T) {
 	cost(p{61, 71}, fogCost)
 	w.SetCell(p{59, 70}, game.Cell{Kind: game.Wall})
 	sync()
-	cost(p{61, 71}, pinchUnknownCost)
+	cost(p{61, 71}, pinchFlag|pinchUnknownCost)
 	w.SetCell(p{59, 70}, game.Cell{Kind: game.Floor})
 	w.SetCell(p{62, 70}, game.Cell{Kind: game.Floor})
 	sync()
@@ -223,7 +223,7 @@ func TestDotsT234NewPinchInvalidatesEscapeGoal(t *testing.T) {
 	w.SetCell(p{63, 71}, game.Cell{Kind: game.Wall})
 	w.TurnNo++
 	d := pl.Decide(context.Background(), w, cfg)
-	if pl.nav.cost[pl.nav.index(q)] != pinchUnknownCost || r.hasEscapeGoal && r.escapeGoal == q || d.Goals["a"].Target == q {
+	if !pl.nav.isPinch(pl.nav.index(q)) || r.hasEscapeGoal && r.escapeGoal == q || d.Goals["a"].Target == q {
 		t.Fatal(d.Goals, r.escapeGoal)
 	}
 }
@@ -386,7 +386,7 @@ func BenchmarkFlatNavColdSync911(b *testing.B) {
 	for range b.N {
 		var n FlatNav
 		n.sync(w, cfg)
-		if n.cost[n.index(p{330, 335})] != pinchUnknownCost {
+		if n.cost[n.index(p{330, 335})] != pinchFlag|pinchUnknownCost {
 			b.Fatal("missing pocket")
 		}
 	}
@@ -410,7 +410,7 @@ func BenchmarkFlatNav500Dirty911(b *testing.B) {
 		n.sync(w, cfg)
 		want := int32(fogCost)
 		if kind == game.Wall {
-			want = pinchUnknownCost
+			want = pinchFlag | pinchUnknownCost
 		}
 		if n.cost[n.index(p{330, 335})] != want {
 			b.Fatal(i, want)

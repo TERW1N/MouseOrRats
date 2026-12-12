@@ -81,7 +81,8 @@ func (s MouseSteps) CanEnter(from, to Point, kind CellKind, crossed bool) bool {
 }
 
 // A wide room can have unmarked floor between sparse spawn observations.
-const roomSpan = 6
+const roomGapLimit = 6
+const roomSearchRadius = 12
 
 func (s MouseSteps) own(p Point) bool {
 	c := s.world.Grid[p]
@@ -114,9 +115,9 @@ func (s MouseSteps) RoomGap(p Point) bool {
 		return false
 	}
 	for _, axis := range [...]Point{{1, 0}, {0, 1}} {
-		dist := s.markerDistance(p, axis, roomSpan-1)
-		if dist > 0 && s.markerDistance(p, Point{}.Sub(axis), roomSpan-dist) > 0 {
-			return true
+		dist := s.markerDistance(p, axis, roomGapLimit-1)
+		if dist > 0 && s.markerDistance(p, Point{}.Sub(axis), roomGapLimit-dist) > 0 {
+			return !s.beyondDoor(p)
 		}
 	}
 	return false
@@ -130,26 +131,37 @@ func (s MouseSteps) outwardDoor(door Point, dir int) bool {
 	if g[door.Add(side)].Kind != Wall || g[door.Sub(side)].Kind != Wall {
 		return false
 	}
+	// In the middle of a narrow room another marker ahead still bounds
+	// an interior gap. An observed opening beyond the flanks takes priority.
+	ahead := door.Add(d)
+	widens := g[ahead.Add(side)].Kind == Floor || g[ahead.Sub(side)].Kind == Floor
+	if !widens && s.markerDistance(door, d, roomGapLimit-1) > 0 {
+		return false
+	}
 	if s.own(door) {
 		start := s.start.Sub(door)
 		return start[0]*d[0]+start[1]*d[1] < 0 || s.own(door.Sub(d))
 	}
-	return g[door].Kind == Floor && !s.RoomGap(door) && s.own(door.Sub(d))
+	inside := door.Sub(d)
+	return g[door].Kind == Floor && s.own(inside) && !s.outwardDoor(inside, dir)
+}
+
+func (s MouseSteps) beyondDoor(p Point) bool {
+	for i, dir := range Directions {
+		if s.outwardDoor(p.Sub(dir.Delta()), i) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s MouseSteps) outsideWitness(p Point) bool {
 	w := s.world
-	if w.Grid[p].Kind == ExitConfirmed {
+	if w.Grid[p].Kind == ExitConfirmed || s.beyondDoor(p) {
 		return true
 	}
 	for _, other := range w.Mice {
 		if other.Position == p && (other.ImmunityTurns > 0 || w.MouseSpawn[other.ID] == SpawnOutside) {
-			return true
-		}
-	}
-	for i, dir := range Directions {
-		d := dir.Delta()
-		if s.outwardDoor(p.Sub(d), i) {
 			return true
 		}
 	}
@@ -173,7 +185,7 @@ func (s MouseSteps) OutsideAt(p Point) bool {
 
 func (s MouseSteps) nearRoom(p Point) bool {
 	d := p.Sub(s.start)
-	return max(d[0], -d[0], d[1], -d[1]) <= 2*roomSpan
+	return max(d[0], -d[0], d[1], -d[1]) <= roomSearchRadius
 }
 
 func (s MouseSteps) outsideRoom(p Point) bool {
@@ -186,12 +198,7 @@ func (s MouseSteps) outsideRoom(p Point) bool {
 	}
 	if kind == Unknown {
 		// Only a directly observed doorway can certify a step into fog.
-		for i, dir := range Directions {
-			if s.outwardDoor(p.Sub(dir.Delta()), i) {
-				return true
-			}
-		}
-		return false
+		return s.beyondDoor(p)
 	}
 	// Only observed floor connects two points. Cache the component so
 	// other branches can reuse a witness without repeating the flood.

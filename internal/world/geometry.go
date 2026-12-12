@@ -114,22 +114,36 @@ type spawnSite struct {
 	anchor game.Point
 	inward game.Point
 	group  int
+	cells  []game.Point
+}
+
+func (t *Tracker) ensureSite(group int, p game.Point) int {
+	for i, s := range t.sites {
+		if s.group == group {
+			return i
+		}
+	}
+	t.nextSpawnGroup = max(t.nextSpawnGroup, group)
+	t.sites = append(t.sites, spawnSite{anchor: p, group: group})
+	t.geometryDirty = true
+	return len(t.sites) - 1
 }
 
 func (t *Tracker) siteFor(p game.Point) int {
 	nearest, distance := -1, 6
 	for i, s := range t.sites {
-		if d := s.anchor.Dist(p); d < distance {
-			nearest, distance = i, d
+		for _, cell := range s.cells {
+			if d := cell.Dist(p); d < distance {
+				nearest, distance = i, d
+			}
 		}
 	}
 	if nearest >= 0 {
 		return nearest
 	}
-	t.sites = append(t.sites, spawnSite{anchor: p, group: len(t.sites) + 1})
-	t.geometryDirty = true
-	return len(t.sites) - 1
+	return t.ensureSite(t.nextSpawnGroup+1, p)
 }
+
 func (t *Tracker) markSpawn(p game.Point, group int) {
 	w := &t.World
 	if w.Grid[p].Kind == game.ExitConfirmed {
@@ -139,6 +153,77 @@ func (t *Tracker) markSpawn(p game.Point, group int) {
 		t.Spawns = append(t.Spawns, p)
 	}
 	w.SetCell(p, game.Cell{Kind: game.Spawn, LastSeenTurn: w.TurnNo, SpawnGroup: group})
+	i := t.ensureSite(group, p)
+	if !slices.Contains(t.sites[i].cells, p) {
+		t.sites[i].cells = append(t.sites[i].cells, p)
+	}
+}
+
+func (t *Tracker) mergeSpawnSites(groups map[int]bool, target int, anchor game.Point) {
+	w := &t.World
+	t.sites = slices.DeleteFunc(t.sites, func(s spawnSite) bool { return s.group != target && groups[s.group] })
+	i := t.ensureSite(target, anchor)
+	cells := t.sites[i].cells[:0]
+	for p, c := range w.Grid {
+		if c.Kind == game.Spawn && groups[c.SpawnGroup] {
+			if c.SpawnGroup != target {
+				c.SpawnGroup = target
+				w.SetCell(p, c)
+			}
+			cells = append(cells, p)
+		}
+	}
+	slices.SortFunc(cells, pointOrder)
+	t.sites[i].cells = cells
+	for id, group := range w.MouseSpawnGroup {
+		if groups[group] {
+			w.MouseSpawnGroup[id] = target
+		}
+	}
+	t.geometryDirty = true
+	t.surveyCount = -1
+}
+
+// All positions at one verified birth belong to one room, even when the
+// two ends are farther apart than the radius of an individual observation.
+// A historical mouse with no current life contributes only its position.
+func (t *Tracker) confirmCohort(mice []game.Mouse) {
+	if len(mice) == 0 {
+		return
+	}
+	w := &t.World
+	groups := make(map[int]bool)
+	for _, m := range mice {
+		if cell := w.Grid[m.Position]; cell.Kind == game.Spawn && cell.SpawnGroup > 0 {
+			groups[cell.SpawnGroup] = true
+		}
+		for _, site := range t.sites {
+			if slices.ContainsFunc(site.cells, func(p game.Point) bool { return p.Dist(m.Position) < 6 }) {
+				groups[site.group] = true
+			}
+		}
+	}
+	target := 0
+	for group := range groups {
+		t.nextSpawnGroup = max(t.nextSpawnGroup, group)
+		if target == 0 || group < target {
+			target = group
+		}
+	}
+	if target == 0 {
+		target = t.nextSpawnGroup + 1
+	} else if len(groups) > 1 {
+		t.mergeSpawnSites(groups, target, mice[0].Position)
+	}
+	for _, m := range mice {
+		t.markSpawn(m.Position, target)
+		if m.ID != "" && w.Grid[m.Position].Kind == game.Spawn {
+			w.MouseSpawnGroup[m.ID] = target
+			if _, ok := w.MouseSpawnStart[m.ID]; !ok {
+				w.MouseSpawnStart[m.ID] = m.Position
+			}
+		}
+	}
 }
 
 // Perimeter evidence uses the native dimensions, independent of exit estimates.
@@ -206,6 +291,7 @@ func (t *Tracker) leftRoom(id string) {
 func (t *Tracker) updateMouseSpawn(index int) {
 	w := &t.World
 	frame := &t.arenaTimes[index]
+	var cohort []game.Mouse
 	for _, m := range frame.mice {
 		if m.HP <= 0 {
 			continue
@@ -229,7 +315,11 @@ func (t *Tracker) updateMouseSpawn(index int) {
 		maze := m.HP < 100 || m.Pocket != (game.Pocket{}) || m.Equipment != (game.Equipment{})
 		switch {
 		case rim && (frame.turn == 1 || index > 0 && !maze):
-			t.confirmRoom(m.ID, m.Position)
+			if frame.turn == 1 || frame.turn == t.tripStartTurn {
+				cohort = append(cohort, m)
+			} else {
+				t.confirmRoom(m.ID, m.Position)
+			}
 			w.MouseSpawn[m.ID] = game.SpawnInside
 		case frame.turn > 1 && (maze || w.MapSize() != [2]int{} && !rim):
 			w.MouseSpawn[m.ID] = game.SpawnOutside
@@ -237,6 +327,7 @@ func (t *Tracker) updateMouseSpawn(index int) {
 			w.MouseSpawn[m.ID] = game.SpawnUnknown
 		}
 	}
+	t.confirmCohort(cohort)
 	for _, id := range frame.denied {
 		if frame.turn > max(t.tripStartTurn, t.mouseLife[id].startTurn) {
 			t.leftRoom(id)
