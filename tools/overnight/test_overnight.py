@@ -178,16 +178,18 @@ class LedgerTest(Sandbox):
         self.assertEqual(self.run_cmd("next")["status"], "running")
 
 
-def sim_output(seed=42, hard=True, points=100, spawn=0, invalid=0):
+def sim_output(seed=42, hard=True, points=100, spawn=0, invalid=0, finals=False):
     # Verbatim column order, loss vector and optional hard suffix from cmd/sim's tabwriter.
     title = ("Rank  Team  Score  TP  Net/100  Delivery  AvgTrip  Kills  Loss(H/B/E/S/R)  "
              "Invalid  Evacs  WallStops  DeliveredCoins")
     if hard:
         title += "  FirstExitTurn  MinDist  Explored  EnemyLosses(0-1/2+)"
+    if finals:
+        title += "  " + "  ".join(gate.FINALS_COLUMNS)
     def row(name, score, deaths, moves):
         fields = "2  {}  {}  64  null  0.250  41.000  2  1/2/3/{}/5  {}  2  15  7".format(
             name, score, deaths, moves)
-        return fields + ("  -  5.10  545  2/1" if hard else "")
+        return fields + ("  -  5.10  545  2/1" if hard else "") + ("  1/2/3  4/5/6" if finals else "")
     parts = ["FirstExitTurn and Explored are measured only for our-*;"] if hard else []
     for n in range(seed, seed + 4):
         parts += ["Seed {}, diameter 823, 900 turns".format(n), title, row("our-1", 9999, 9, 9),
@@ -229,6 +231,18 @@ Rank  Team            Score  TP  Net/100  Delivery  AvgTrip  Kills  Loss(H/B/E/S
             self.assertEqual(set(result["seeds"]), {"42", "43", "44", "45"})
             self.assertEqual(result["total"], {"score": 400, "spawn": 16, "invalid": 12,
                                                "losses": 60, "evacuated": 8, "coins": 28})
+
+    def test_finals_layout_and_metrics_fail_closed(self):
+        data = sim_output(finals=True)
+        totals = gate.parse_sim(data, 42, "live-finals")["total"]
+        self.assertEqual([totals[key] for key in gate.FINALS_KEYS], [4, 8, 12, 16, 20, 24])
+        with self.assertRaisesRegex(ValueError, "requested profile"):
+            gate.parse_sim(sim_output(), 42, "live-finals")
+        with self.assertRaisesRegex(ValueError, "requested profile"):
+            gate.parse_sim(data, 42, "live-hard")
+        for bad in ("1/2", "1/2/3/4", "1/-2/3"):
+            with self.assertRaises(ValueError):
+                gate.parse_sim(data.replace("1/2/3  4/5/6", bad + "  4/5/6"), 42, "live-finals")
 
     def test_parser_fails_closed_on_schema_or_missing_seeds(self):
         for data in (sim_output().replace("Seed 43,", "Seed 42,"),
@@ -278,8 +292,9 @@ Rank  Team            Score  TP  Net/100  Delivery  AvgTrip  Kills  Loss(H/B/E/S
                 Path(cmd[cmd.index("-o")+1]).write_bytes(b"new")
             if "-seed" in cmd:
                 seed = int(cmd[cmd.index("-seed")+1])
-                out = sim_output(seed, cmd[cmd.index("-profile")+1] == "live-hard",
-                                 101 if cmd[0] == str(c.SIM_NEW) else 100)
+                profile = cmd[cmd.index("-profile")+1]
+                out = sim_output(seed, profile in ("live-hard", "live-finals"),
+                                 101 if cmd[0] == str(c.SIM_NEW) else 100, finals=profile == "live-finals")
             return subprocess.CompletedProcess(cmd, 0, out.encode(), b"")
         self.patch(c, "run_bounded", side_effect=run)
         code, result = self.cli_json(gate.main, ["--extra-profile", "live-finals"])

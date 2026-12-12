@@ -18,15 +18,22 @@ BENCHES = ("BenchmarkPlanFiveMice911", "BenchmarkChangingMapFiveMiceEnemies911",
 COLUMNS = ("Rank Team Score TP Net/100 Delivery AvgTrip Kills Loss(H/B/E/S/R) Invalid Evacs "
            "WallStops DeliveredCoins").split()
 HARD_COLUMNS = "FirstExitTurn MinDist Explored EnemyLosses(0-1/2+)".split()
+FINALS_COLUMNS = "EnemyDeaths(Edge/Middle/Center) GrossCoinDrops(Ball/Hatch/Enemy)".split()
+FINALS_KEYS = ("enemy_deaths_edge", "enemy_deaths_middle", "enemy_deaths_center",
+               "gross_coins_dropped_ball", "gross_coins_dropped_hatch", "gross_coins_dropped_enemy")
+PROFILE_COLUMNS = {"default": COLUMNS, "live": COLUMNS,
+                   "live-hard": COLUMNS + HARD_COLUMNS,
+                   "live-finals": COLUMNS + HARD_COLUMNS + FINALS_COLUMNS}
 RECEIPT_TTL = 600
 SEED_HEADER = re.compile(r"Seed (-?\d+), diameter (\d+), (\d+) turns")
 
 
-def parse_sim(output, first_seed=None):
+def parse_sim(output, first_seed=None, profile=None):
     rounds = {}
     current = None
     header = None
     seen = set()
+    layout = None
     for line in output.splitlines():
         line = line.strip()
         seed = SEED_HEADER.fullmatch(line)
@@ -46,9 +53,13 @@ def parse_sim(output, first_seed=None):
             continue
         cells = line.split()
         if cells[:2] == ["Rank", "Team"]:
-            if cells not in (COLUMNS, COLUMNS + HARD_COLUMNS):
+            if cells not in PROFILE_COLUMNS.values():
                 raise ValueError("unknown simulator table layout")
-            header = cells
+            if profile is not None and cells != PROFILE_COLUMNS.get(profile):
+                raise ValueError("simulator table does not match requested profile " + profile)
+            if layout is not None and cells != layout:
+                raise ValueError("simulator table changed between seeds")
+            layout = header = cells
         elif len(cells) >= 2 and cells[1] == "our-0":
             if not header or len(cells) != len(header) or current in rounds:
                 raise ValueError("invalid or duplicate our-0 result")
@@ -58,6 +69,11 @@ def parse_sim(output, first_seed=None):
                 raise ValueError("invalid H/B/E/S/R loss breakdown")
             values = {"spawn": losses[3], "invalid": int(row["Invalid"]), "losses": sum(losses),
                       "evacuated": int(row["Evacs"]), "coins": int(row["DeliveredCoins"])}
+            if FINALS_COLUMNS[0] in row:
+                triples = [list(map(int, row[col].split("/"))) for col in FINALS_COLUMNS]
+                if any(len(parts) != 3 for parts in triples):
+                    raise ValueError("invalid live-finals metric breakdown")
+                values.update(zip(FINALS_KEYS, triples[0] + triples[1]))
             if min(values.values()) < 0:
                 raise ValueError("negative simulator counter")
             rounds[current] = dict(values, score=int(row["Score"]))
@@ -211,7 +227,7 @@ def gate(args, result):
             cmd = [str(sim), "-config", str(config), "-profile", profile, "-diameter", "823",
                    "-teams", "70", "-turns", "900", "-rounds", "4", "-workers", "4", "-seed", str(seed)]
             out = run("{} {} {}".format(profile, seed, side), cmd, 120)
-            group[side] = parse_sim(out, seed)
+            group[side] = parse_sim(out, seed, profile)
         result["runs"].append(group)
     result["issues"] = verdict(result["runs"], args.allow_equal)
     if artifacts(base, new, config) != before:
