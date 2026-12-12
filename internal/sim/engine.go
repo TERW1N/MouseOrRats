@@ -14,6 +14,10 @@ import (
 )
 
 type Rules struct {
+	// Walking and dash movement before equipment, boost and the strike cell.
+	// Nonpositive values preserve the original 5/8 limits.
+	BaseSpeed int
+	BaseDash  int
 	// First external observation after leaving a room; zero selects the profile default.
 	SpawnImmunity        int
 	BallHitsStationary   bool
@@ -134,6 +138,20 @@ func (e *Engine) roster(ti int) []unit {
 	return e.units[ti*e.squadSize : (ti+1)*e.squadSize]
 }
 
+func (e *Engine) baseSpeed() int {
+	if e.rules.BaseSpeed <= 0 {
+		return 5
+	}
+	return e.rules.BaseSpeed
+}
+
+func (e *Engine) baseDash() int {
+	if e.rules.BaseDash <= 0 {
+		return 8
+	}
+	return e.rules.BaseDash
+}
+
 func (e *Engine) spawnTeam(ti, turn int) {
 	var free []int
 	for j, r := range e.board.rooms {
@@ -175,7 +193,7 @@ func (e *Engine) spawnTeam(ti, turn int) {
 			id = fmt.Sprintf("%s-%04d-%d", t.Name, t.Trips+1, j)
 		}
 		delete(e.ids, e.units[i].ID)
-		e.units[i] = unit{Mouse: game.Mouse{ID: id, Position: cells[j], Facing: game.Up, HP: 100, Speed: 5}, team: ti, live: true}
+		e.units[i] = unit{Mouse: game.Mouse{ID: id, Position: cells[j], Facing: game.Up, HP: 100, Speed: e.baseSpeed()}, team: ti, live: true}
 		e.ids[id] = i
 		e.occ[cells[j]] = i
 	}
@@ -398,7 +416,7 @@ func (e *Engine) prepare(i int, a game.MouseAction, p *intent) {
 		p.action = "move"
 		if a.Target != "" {
 			p.action = "dash"
-			limit = 9 + 2*u.Equipment.Boots
+			limit = e.baseDash() + 1 + 2*u.Equipment.Boots // Includes the target cell.
 			if a.Boost {
 				if u.Pocket.Cheese < 1 {
 					reject("noCheese")

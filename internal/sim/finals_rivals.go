@@ -90,7 +90,9 @@ func (r *finalsRival) observe(s game.Snapshot) {
 }
 
 func (r *finalsRival) search(m game.Mouse, limit int) {
-	r.local.searchWhere(m.Position, min(limit, localReach), 0, func(_, q point) bool {
+	// Callers use the observed speed. Even boosted legacy rivals reach at
+	// most 7+3+3 = 13, while a speed-10 rival can reach 16.
+	r.local.searchWhere(m.Position, limit, 0, func(_, q point) bool {
 		return r.known[q] == game.Floor && !r.danger[q]
 	})
 }

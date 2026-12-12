@@ -242,15 +242,19 @@ func trackBalls(w *game.World, dt int) {
 
 // ProjectDashes counts each reachable strike once per attacker and target.
 func ProjectDashes(w *game.World) {
-	// Consecutive views usually cover the same attackers. Size the new maps
-	// from the preceding projection without retaining any of its hit counts.
-	const radius = 13 // Maximum ordinary dash with boots and cheese.
+	const radius = 16 // 8 base + 2 boots + 3 dash + 3 cheese.
 	const width = 2*radius + 1
-	limit := len(w.Enemy) * (radius + 1) * (radius + 1)
-	ready, next := min(len(w.DashHits), limit), min(len(w.DashNextSoft), limit)
-	w.DashNextSoft = nil
-	w.DashDanger = make(map[game.Point]bool, ready)
-	w.DashHits = make(map[game.Point][4]int, ready)
+	// Reuse the projection after warm-up. A planner's shallow copy with
+	// no DashHits must first get its own maps, even if DashDanger was set.
+	if w.DashHits == nil || w.DashDanger == nil {
+		w.DashDanger = make(map[game.Point]bool)
+		w.DashHits = make(map[game.Point][4]int)
+		w.DashNextSoft = nil
+	} else {
+		clear(w.DashDanger)
+		clear(w.DashHits)
+		clear(w.DashNextSoft)
+	}
 	var offsets [4]game.Point
 	for i, dir := range game.Directions {
 		offsets[i] = dir.Delta()
@@ -265,7 +269,7 @@ func ProjectDashes(w *game.World) {
 		}
 		speed := enemy.Speed // Effective walking speed already includes boots.
 		if speed <= 0 {
-			speed = 5
+			speed = 8
 			if enemy.Equipment.Boots > 0 {
 				speed += 2
 			}
@@ -280,10 +284,10 @@ func ProjectDashes(w *game.World) {
 		for game.Directions[direction] != enemy.Facing {
 			direction++
 		}
-		// The normal maximum (boots and cheese) fits a 27x27 square.
+		// All 545 possible landings fit in a 33x33 square.
 		// Keep one queue across layers and avoid hashing its four neighbours.
 		// Retain sparse overflow storage for nonstandard speeds.
-		var visited [width]uint32
+		var visited [width]uint64
 		visited[radius] = 1 << radius
 		var beyond map[game.Point]bool
 		var cells [1 + 2*radius*(radius+1)]game.Point
@@ -298,7 +302,7 @@ func ProjectDashes(w *game.World) {
 				if rel[0]*d[0]+rel[1]*d[1] >= 0 && movement.CanStep(p, hit, false) {
 					if enemy.DashCooldown == 1 {
 						if w.DashNextSoft == nil {
-							w.DashNextSoft = make(map[game.Point]bool, next)
+							w.DashNextSoft = make(map[game.Point]bool)
 						}
 						w.DashNextSoft[hit] = true
 					} else {
@@ -315,7 +319,7 @@ func ProjectDashes(w *game.World) {
 					q := p.Add(off)
 					x, y := q[0]-enemy.Position[0]+radius, q[1]-enemy.Position[1]+radius
 					if uint(x) < width && uint(y) < width {
-						bit := uint32(1) << uint(x)
+						bit := uint64(1) << uint(x)
 						if visited[y]&bit != 0 || !movement.CanStep(p, q, false) {
 							continue
 						}

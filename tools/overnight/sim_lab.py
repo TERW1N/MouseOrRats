@@ -3,8 +3,8 @@
 
 Reads queued hypotheses from logs/live_insights/hypotheses_queue.jsonl (fed by
 live_analyst.py AND the orchestrator), tests ONE hypothesis at a time inside an
-isolated git worktree (/tmp/dats_sim_lab) against current main's bin/sim on
-`-profile live-finals-7x7` (42..49 + unseen holdout 58..65, -workers 2), and
+isolated git worktree (/tmp/dats_sim_lab) against its clean HEAD on
+`-profile live-finals-7x7-s8` (42..49 + unseen holdout 58..65, -workers 3), and
 saves confirmed winning patches to logs/sim_lab/patches/<id>.patch + CONFIRMED.md.
 """
 import argparse
@@ -78,6 +78,7 @@ def run_hypothesis(item: dict):
     LAB_DIR.mkdir(parents=True, exist_ok=True)
     PATCH_DIR.mkdir(parents=True, exist_ok=True)
     head = sync_worktree()
+    base_cache = LAB_DIR / f"base_7x7_s8_{head[:8]}.txt"
     hid = item["id"]
     out_md = LAB_DIR / f"{hid}_report.md"
 
@@ -91,22 +92,23 @@ def run_hypothesis(item: dict):
 {item.get('spec', '')}
 
 ### Строгий протокол проверки (лимит: 1 чистая реализация + 1 доводка, <= 18 мин!)
+0. До правок собери базу из чистого HEAD в изолированном worktree: `/opt/homebrew/bin/go build -o bin/sim.new ./cmd/sim && cp bin/sim.new bin/sim.base`. Установленный в основном репозитории `bin/sim` может ещё не поддерживать новый баланс.
 1. Реализуй ТОЛЬКО эту гипотезу чисто и минимально в `{WORKTREE}` (+ целевой юнит/регрессионный тест, сохранив 18545 T323 и 18551 T566!).
 2. Прогони проверки:
    - `/opt/homebrew/bin/gofmt -w cmd internal`
    - `/opt/homebrew/bin/go vet ./...`
    - `/opt/homebrew/bin/go test -race -count=1 ./internal/strategy ./internal/world ./internal/rules ./internal/game`
-   - 7-мышиный полный бенчмарк: `/opt/homebrew/bin/go test -run=^$ -bench='BenchmarkFullTickSevenMice911|BenchmarkPlanSevenMice911' -benchtime=5x ./internal/strategy` (строго **`< 15 ms/op`**!).
-3. Собери кандидата в `/tmp/sim_lab_cand` (`/opt/homebrew/bin/go build -o /tmp/sim_lab_cand ./cmd/sim`).
-4. Прогони **честный парный A/B** против базы `/Users/terwin/Documents/DatsGame/bin/sim` на **`-profile live-finals-7x7 -diameter 823 -teams 70 -turns 900 -rounds 4 -workers 3 -timing=false`** (СТРОГО последовательно по одному запуску, чтобы не грузить RAM!):
-   - Если в `/Users/terwin/Documents/DatsGame/logs/sim_lab/base_7x7_{head[:8]}.txt` уже сохранён прогон базы для этого HEAD — используй его вместо повторного прогона базы! Иначе сохрани туда прогон базы.
+   - Бенчмарки семи мышей: `/opt/homebrew/bin/go test -run=^$ -bench='^(BenchmarkFullTickSevenMice911|BenchmarkFullTickSevenMice911Speed8|BenchmarkPlanSevenMice911)$' -benchtime=5x ./internal/strategy`. Проверь наличие всех трёх результатов и каждый строго **`< 15 ms/op`**.
+3. Собери кандидата в том же worktree: `/opt/homebrew/bin/go build -o bin/sim.new ./cmd/sim`.
+4. Прогони **честный парный A/B** кандидата `bin/sim.new` против базы `bin/sim.base` на **`-profile live-finals-7x7-s8 -diameter 823 -teams 70 -turns 900 -rounds 4 -workers 3 -timing=false`** (СТРОГО последовательно по одному запуску, чтобы не грузить RAM!):
+   - Используй готовые блоки базы из `{base_cache}` для этого HEAD. Добавляй туда только недостающие блоки с указанием сидов.
    - Основной блок: `-seed 42` (`42..45`) и `-seed 46` (`46..49`).
    - Отложенный экзамен (ТОЛЬКО если кандидат выиграл `42..49`!): `-seed 58` (`58..61`) и `-seed 62` (`62..65`).
 5. **Жёсткий вердикт (первая строка ответа СТРОГО `VERDICT: CONFIRMED` или `VERDICT: REJECTED`):**
-   - `CONFIRMED` ТОЛЬКО если: `0` spawn, `0` invalid, `BenchmarkFullTickSevenMice911 < 15 ms/op`, `go test -race` PASS, И кандидат уверенно побеждает базу по **очкам и сданным монетам** на `42..49` И не проседает (или растёт!) на незнакомом экзамене `58..65`!
+   - `CONFIRMED` ТОЛЬКО если: `0` spawn, `0` invalid, `BenchmarkFullTickSevenMice911 < 15 ms/op`, `BenchmarkFullTickSevenMice911Speed8 < 15 ms/op`, `go test -race` PASS, И кандидат уверенно побеждает базу по **очкам и сданным монетам** на `42..49` И не проседает (или растёт!) на незнакомом экзамене `58..65`!
    - Иначе — `VERDICT: REJECTED` (и честно напиши в 3 строках, почему гипотеза не сработала).
 
-Выведи таблицу `Base vs Candidate` по блокам `42..45`, `46..49`, `58..65` (очки / монеты / эвакуации / потери H/B/E/S/R / invalid), время бенчмарка и список изменённых файлов.
+Выведи таблицу `Base vs Candidate` по блокам `42..45`, `46..49`, `58..65` (очки / монеты / эвакуации / потери H/B/E/S/R / invalid), время каждого бенчмарка и список изменённых файлов.
 """
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as tf:
         tf.write(prompt)

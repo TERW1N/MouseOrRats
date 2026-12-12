@@ -17,12 +17,18 @@ import (
 	"datsescape/internal/game"
 )
 
-// ProfileFinals7 is the opt-in seven-mouse format. Do not select it from
-// team count, mirror count or map dimensions: those also occur in old runs.
-const ProfileFinals7 = "live-finals-7x7"
+const (
+	ProfileFinals7   = "live-finals-7x7"
+	ProfileFinals7S8 = "live-finals-7x7-s8"
+)
+
+// IsSquad7 selects the seven-mouse format independently of map and lobby size.
+func IsSquad7(profile string) bool {
+	return profile == ProfileFinals7 || profile == ProfileFinals7S8
+}
 
 func IsFinals(profile string) bool {
-	return profile == "live-finals" || profile == ProfileFinals7
+	return profile == "live-finals" || IsSquad7(profile)
 }
 
 type Options struct {
@@ -51,8 +57,11 @@ func ProfileDefaults(profile string) Options {
 		o.Densities.Coin = 0.005 / 24
 		o.Densities.Hatch, o.Densities.Teleport = 0.012, 0.0055
 	}
-	if profile == ProfileFinals7 {
+	if IsSquad7(profile) {
 		o.Rules.SpawnImmunity = 7
+	}
+	if profile == ProfileFinals7S8 {
+		o.Rules.BaseSpeed, o.Rules.BaseDash = 8, 11
 	}
 	if profile == "live-hard" || IsFinals(profile) {
 		o.Diameter, o.Teams, o.Rounds = 823, 70, 4
@@ -79,8 +88,8 @@ func (o Options) validate(botCount int) error {
 	if o.FinalsMirrors < 0 || o.FinalsMirrors > o.Teams-botCount || o.FinalsMirrors > 0 && !IsFinals(o.Profile) {
 		return fmt.Errorf("mirrors require a finals profile and must fit the %d opponent slots", o.Teams-botCount)
 	}
-	if im := o.Rules.SpawnImmunity; im != 0 && (o.Profile != ProfileFinals7 || im != 7 && im != 8) {
-		return fmt.Errorf("spawn-immunity must be 7 or 8 and requires %s", ProfileFinals7)
+	if im := o.Rules.SpawnImmunity; im != 0 && (!IsSquad7(o.Profile) || im != 7 && im != 8) {
+		return fmt.Errorf("spawn-immunity must be 7 or 8 and requires %s or %s", ProfileFinals7, ProfileFinals7S8)
 	}
 	if o.Rules.BallDisarmTurns < 0 {
 		return fmt.Errorf("ball disarm turns must be nonnegative")

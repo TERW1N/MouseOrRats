@@ -18,8 +18,9 @@ const (
 
 // One bounded BFS shared by the local controllers. Only the static exit
 // distance is consulted outside this window. Parent links recover the route.
-const localReach = 13
-const localSide = 2*localReach + 1
+const localReach = 13 // Legacy rival sight remains localReach + 1.
+const maxLocalReach = 16
+const localSide = 2*maxLocalReach + 1
 
 type neighborhood struct {
 	origin point
@@ -32,14 +33,14 @@ type neighborhood struct {
 }
 
 func (n *neighborhood) pos(j int) point {
-	return n.origin.Add(point{j%localSide - localReach, j/localSide - localReach})
+	return n.origin.Add(point{j%localSide - maxLocalReach, j/localSide - maxLocalReach})
 }
 func (n *neighborhood) slot(p point) int {
 	d := p.Sub(n.origin)
-	if max(d[0], -d[0], d[1], -d[1]) > localReach {
+	if max(d[0], -d[0], d[1], -d[1]) > maxLocalReach {
 		return -1
 	}
-	return (d[1]+localReach)*localSide + d[0] + localReach
+	return (d[1]+maxLocalReach)*localSide + d[0] + maxLocalReach
 }
 func (n *neighborhood) search(a *arena, from point, limit, rotation int, danger *dangerField) {
 	n.searchWhere(from, limit, rotation, func(p, q point) bool {
@@ -47,9 +48,10 @@ func (n *neighborhood) search(a *arena, from point, limit, rotation int, danger 
 	})
 }
 
-// searchWhere bounds the search to localReach steps. The caller supplies
+// searchWhere bounds the search to maxLocalReach steps. The caller supplies
 // passability: legacy rivals use true terrain, finals use their own memory.
 func (n *neighborhood) searchWhere(from point, limit, rotation int, passable func(point, point) bool) {
+	limit = min(limit, maxLocalReach)
 	n.origin = from
 	n.gen++
 	if n.gen == 0 {
@@ -64,7 +66,7 @@ func (n *neighborhood) searchWhere(from point, limit, rotation int, passable fun
 	for h := 0; h < n.n; h++ {
 		id := n.queue[h]
 		p := n.pos(id)
-		if n.dist[id] == limit {
+		if n.dist[id] >= limit {
 			break
 		}
 		for k := range 4 {

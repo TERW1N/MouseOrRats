@@ -412,17 +412,17 @@ func (e *Engine) rollHard(plans []intent) {
 	}
 }
 
-func wear(m *game.Mouse, inv *game.Inventory) {
+func (e *Engine) wear(m *game.Mouse, inv *game.Inventory) {
 	for _, pair := range [4][2]*int{{&m.Equipment.Boots, &inv.Boots}, {&m.Equipment.Belt, &inv.Belt}, {&m.Equipment.Armor, &inv.Armor}, {&m.Equipment.Cap, &inv.Cap}} {
 		if *pair[0] == 0 && *pair[1] > 0 {
 			*pair[0] = 1
 			*pair[1]--
 		}
 	}
-	m.Speed = 5 + 2*m.Equipment.Boots
+	m.Speed = e.baseSpeed() + 2*m.Equipment.Boots
 }
-func transfer(m *game.Mouse, inv *game.Inventory) {
-	wear(m, inv)
+func (e *Engine) transfer(m *game.Mouse, inv *game.Inventory) {
+	e.wear(m, inv)
 	c := min(5+2*m.Equipment.Belt-m.Pocket.Coins, inv.Coins)
 	h := min(2+2*m.Equipment.Belt-m.Pocket.Cheese, inv.Cheese)
 	m.Pocket.Coins += c
@@ -438,12 +438,12 @@ func (e *Engine) pickup(u *unit) {
 	// coins and cheese on this endpoint and for the contents of other bags.
 	if e.rules.PartialBagPickup {
 		for i := range bags {
-			wear(&u.Mouse, &bags[i].Inventory)
+			e.wear(&u.Mouse, &bags[i].Inventory)
 		}
 	}
 	if inv, ok := e.board.loose[p]; ok {
 		before := inv
-		transfer(&u.Mouse, &inv)
+		e.transfer(&u.Mouse, &inv)
 		e.pending[0] += before.Coins - inv.Coins
 		e.pending[1] += before.Cheese - inv.Cheese
 		if inv == (game.Inventory{}) {
@@ -455,7 +455,7 @@ func (e *Engine) pickup(u *unit) {
 	left := bags[:0]
 	for _, b := range bags {
 		next, remain := u.Mouse, b.Inventory
-		transfer(&next, &remain)
+		e.transfer(&next, &remain)
 		if !e.rules.PartialBagPickup && remain != (game.Inventory{}) {
 			left = append(left, b)
 			continue

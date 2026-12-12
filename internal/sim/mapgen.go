@@ -350,7 +350,7 @@ func (a *arena) protectedFloor() []bool {
 
 func generateProfile(size, teams int, seed int64, rates Densities, o *Overlay, profile string) (*arena, error) {
 	a := newArena(size)
-	a.seven = profile == ProfileFinals7
+	a.seven = IsSquad7(profile)
 	a.finals = IsFinals(profile)
 	a.hard = profile == "live-hard" || a.finals
 	a.live = profile == "live" || a.hard

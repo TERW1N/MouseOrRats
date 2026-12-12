@@ -490,14 +490,15 @@ func TestMaskedBagDetourConditions(t *testing.T) {
 	}
 }
 
-func BenchmarkFullTickSevenMice911(b *testing.B)           { benchmarkSeven(b, true, true, false) }
-func BenchmarkPlanSevenMice911(b *testing.B)               { benchmarkSeven(b, false, false, false) }
-func BenchmarkChangingMapSevenMiceEnemies911(b *testing.B) { benchmarkSeven(b, true, false, false) }
-func BenchmarkPinchFallbackSevenMice911(b *testing.B)      { benchmarkSeven(b, false, false, true) }
+func BenchmarkFullTickSevenMice911(b *testing.B)           { benchmarkSeven(b, 5, true, true, false) }
+func BenchmarkFullTickSevenMice911Speed8(b *testing.B)     { benchmarkSeven(b, 8, true, true, false) }
+func BenchmarkPlanSevenMice911(b *testing.B)               { benchmarkSeven(b, 5, false, false, false) }
+func BenchmarkChangingMapSevenMiceEnemies911(b *testing.B) { benchmarkSeven(b, 5, true, false, false) }
+func BenchmarkPinchFallbackSevenMice911(b *testing.B)      { benchmarkSeven(b, 5, false, false, true) }
 
 // Prime the tracker with historical corridors. Each timed turn supplies only
 // the seven current views, revises topology and passes through the live stack.
-func benchmarkSeven(b *testing.B, enemies, moving, pinch bool) {
+func benchmarkSeven(b *testing.B, baseSpeed int, enemies, moving, pinch bool) {
 	starts := []p{{529, 891}, {96, 713}, {507, 16}, {894, 508}, {160, 126}, {111, 208}, {685, 769}}
 	cfg := game.DefaultConfig()
 	s := game.Snapshot{Size: &[2]int{911, 911}, RoundID: "bench-seven", TurnNo: 100}
@@ -505,6 +506,10 @@ func benchmarkSeven(b *testing.B, enemies, moving, pinch bool) {
 	for i, q := range starts {
 		mouse := m(fmt.Sprintf("mouse%d", i), q[0], q[1], 1+i%2)
 		mouse.Facing = game.Right
+		if baseSpeed == 8 {
+			mouse.Equipment.Boots = i % 2
+		}
+		mouse.Speed = baseSpeed + 2*mouse.Equipment.Boots
 		s.Mice = append(s.Mice, mouse)
 		for dx := -6; dx <= 6; dx++ {
 			for dy := -6; dy <= 6; dy++ {
@@ -513,7 +518,13 @@ func benchmarkSeven(b *testing.B, enemies, moving, pinch bool) {
 		}
 		s.Coins = append(s.Coins, game.LootStack{q[0] + 2, q[1], 1})
 		if enemies {
-			s.Enemy = append(s.Enemy, game.EnemyMouse{Mouse: m(fmt.Sprintf("enemy%d", i), q[0]+6, q[1]+1, 0)})
+			enemy := m(fmt.Sprintf("enemy%d", i), q[0]+6, q[1]+1, 0)
+			enemy.Speed, enemy.Equipment.Boots = mouse.Speed, mouse.Equipment.Boots
+			if baseSpeed == 8 {
+				enemy.Pocket.Cheese = (i / 2) % 2
+				enemy.DashCooldown = 0
+			}
+			s.Enemy = append(s.Enemy, game.EnemyMouse{Mouse: enemy})
 		}
 	}
 	if pinch {

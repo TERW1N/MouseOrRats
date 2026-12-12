@@ -133,7 +133,7 @@ func TestSafePathHealingAndCarryThreat(t *testing.T) {
 	}
 }
 func TestEnemyFacingDashRangeAndCooldown(t *testing.T) {
-	s := game.Snapshot{RoundID: "r", TurnNo: 2, Enemy: []game.EnemyMouse{{Mouse: game.Mouse{Position: p{0, 0}, Facing: game.Right, Equipment: game.Equipment{Boots: 1}, Pocket: game.Pocket{Cheese: 1}}}}}
+	s := game.Snapshot{RoundID: "r", TurnNo: 2, Enemy: []game.EnemyMouse{{Mouse: game.Mouse{Position: p{0, 0}, Facing: game.Right, Speed: 7, Equipment: game.Equipment{Boots: 1}, Pocket: game.Pocket{Cheese: 1}}}}}
 	var tr world.Tracker
 	tr.Update(s, time.Unix(1, 0), time.Time{}, game.DefaultConfig())
 	if !tr.World.DashDanger[p{14, 0}] || tr.World.DashDanger[p{15, 0}] || tr.World.DashDanger[p{-1, 0}] {
