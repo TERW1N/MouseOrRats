@@ -8,10 +8,26 @@
   "turnSeconds": 1.5,
   "lootMaxAge": 35,
   "enableRecall": true,
+  "enableMacroNav": true,
+  "macroSquadBudget": 200,
+  "enableDualScout": true,
+  "enableTrip1PostExitRecall": true,
+  "enablePreExitSoloRecall": true,
+  "enableBankNow": true,
   "recallThreshold": 3,
   "weights": {
     "coins": 15, "cheese": 9, "bag": 18,
     "boots": 42, "belt": 30, "armor": 17, "cap": 12,
+    "frontier": 5, "centerProgress": 0.35
+  },
+  "surveyWeights": {
+    "coins": 15, "cheese": 9, "bag": 45,
+    "boots": 76, "belt": 40, "armor": 17, "cap": 12,
+    "frontier": 4, "centerProgress": 0.16
+  },
+  "bankWeights": {
+    "coins": 32, "cheese": 30, "bag": 45,
+    "boots": 128, "belt": 20, "armor": 17, "cap": 30,
     "frontier": 5, "centerProgress": 0.35
   }
 }

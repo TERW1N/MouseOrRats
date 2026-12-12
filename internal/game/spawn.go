@@ -126,6 +126,9 @@ func (s MouseSteps) RoomGap(p Point) bool {
 // A flanked doorway has a known room side. Unmarked door tiles also
 // separate the interior and exterior floor components during the flood.
 func (s MouseSteps) outwardDoor(door Point, dir int) bool {
+	if facing, ok := s.world.SpawnDoors[door]; ok {
+		return Directions[dir] == facing
+	}
 	d, side := Directions[dir].Delta(), Directions[(dir+1)%4].Delta()
 	g := s.world.Grid
 	if g[door.Add(side)].Kind != Wall || g[door.Sub(side)].Kind != Wall {
@@ -139,11 +142,42 @@ func (s MouseSteps) outwardDoor(door Point, dir int) bool {
 		return false
 	}
 	if s.own(door) {
-		start := s.start.Sub(door)
-		return start[0]*d[0]+start[1]*d[1] < 0 || s.own(door.Sub(d))
+		// A mouse can be born in the doorway. Cut the flanked tile out
+		// of the observed floor and find room markers on each side.
+		inside := s.roomSide(door, Point{}.Sub(d))
+		return inside && !s.roomSide(door, d)
 	}
 	inside := door.Sub(d)
 	return g[door].Kind == Floor && s.own(inside) && !s.outwardDoor(inside, dir)
+}
+
+func (s MouseSteps) roomSide(door, axis Point) bool {
+	const radius = roomGapLimit
+	var queue [(2*radius + 1) * (2*radius + 1)]Point
+	var seen [2*radius + 1][2*radius + 1]bool
+	queue[0] = axis
+	seen[axis[0]+radius][axis[1]+radius] = true
+	for head, tail := 0, 1; head < tail; head++ {
+		off := queue[head]
+		p := door.Add(off)
+		if s.own(p) {
+			return true
+		}
+		if s.world.Grid[p].Kind != Floor {
+			continue
+		}
+		for _, dir := range Directions {
+			q := off.Add(dir.Delta())
+			x, y := q[0]+radius, q[1]+radius
+			if uint(x) > 2*radius || uint(y) > 2*radius || q[0]*axis[0]+q[1]*axis[1] <= 0 || seen[x][y] {
+				continue
+			}
+			seen[x][y] = true
+			queue[tail] = q
+			tail++
+		}
+	}
+	return false
 }
 
 func (s MouseSteps) beyondDoor(p Point) bool {

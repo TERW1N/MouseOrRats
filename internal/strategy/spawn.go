@@ -50,7 +50,18 @@ func (d *dispatch) compareSpawnGoals(j *job, a, b game.Point) int {
 		return order
 	}
 	if start, ok := d.w.MouseSpawnStart[j.mouse.ID]; ok {
-		return cmp.Compare(b.Dist(start), a.Dist(start))
+		if order := cmp.Compare(b.Dist(start), a.Dist(start)); order != 0 {
+			return order
+		}
+		// A mouse born in a narrow doorway has already reached the mouth.
+		// For equally long exits prefer the one advancing furthest inward,
+		// independently of the direction order used by the local search.
+		g := d.w.Grid
+		if start == j.mouse.Position && (g[start.Add(game.Point{1, 0})].Kind == game.Wall && g[start.Sub(game.Point{1, 0})].Kind == game.Wall ||
+			g[start.Add(game.Point{0, 1})].Kind == game.Wall && g[start.Sub(game.Point{0, 1})].Kind == game.Wall) {
+			da, db := a.Sub(d.nav.center), b.Sub(d.nav.center)
+			return cmp.Compare(da[0]*da[0]+da[1]*da[1], db[0]*db[0]+db[1]*db[1])
+		}
 	}
 	return 0
 }

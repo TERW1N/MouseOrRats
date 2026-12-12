@@ -52,7 +52,7 @@ func TestPostOutcomeSuppliesCollisionEvidence(t *testing.T) {
 func TestExpiredMoveNotSentAndShortTurnSkipsPostLogs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	s := game.Snapshot{RoundID: "r", TurnNo: 127, NextTurnIn: .020, Moves: []game.MoveResult{{Reason: "invalid"}}}
+	s := game.Snapshot{RoundID: "r", TurnNo: 127, NextTurnIn: .020, Mice: []game.Mouse{{ID: "a", HP: 100}}, Moves: []game.MoveResult{{Reason: "invalid"}}}
 	second, third := s, s
 	second.TurnNo, second.NextTurnIn = 128, .095
 	third.TurnNo, third.NextTurnIn = 129, .35

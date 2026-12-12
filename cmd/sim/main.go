@@ -79,6 +79,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	mapTurn := fs.Int("map-turn", -1, "start from observations through the first arena frame at this exact recorded turn")
 	mapRound := fs.String("map-round", "", "exact round ID for -map-turn (default: first recorded round)")
 	configPaths := fs.String("configs", "configs/bot.json", "one or two comma-separated bot configurations")
+	fs.StringVar(configPaths, "config", *configPaths, "single bot configuration")
 	fs.StringVar(&o.RecordTeam, "record-team", "", "participant to export, e.g. our-0")
 	recordPath := fs.String("record-out", "/tmp/sim.jsonl", "JSONL export path")
 	fs.BoolVar(&o.Rules.BallHitsStationary, "ball-hits-stationary", o.Rules.BallHitsStationary, "include stationary mice in ball intersections")

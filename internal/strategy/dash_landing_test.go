@@ -79,6 +79,10 @@ func TestDashLandingBeforeExactGoalTier(t *testing.T) {
 			t.Fatal("fallback", coins, path)
 		}
 		j.mouse.ImmunityTurns = 1
+		if e := d.choosePrefix(&j, 0, goal, true, false); !e.valid || e.end == goal {
+			t.Fatal("last turn of immunity exposed the landing", e)
+		}
+		j.mouse.ImmunityTurns = 2
 		e := d.choosePrefix(&j, 0, goal, true, false)
 		if !e.valid || e.end != goal || e.tier != -1 {
 			t.Fatal("immune exact goal", e)

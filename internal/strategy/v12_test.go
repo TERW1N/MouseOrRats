@@ -179,6 +179,7 @@ func TestScoutsReleaseAnchorsAndEscapeStall(t *testing.T) {
 	}
 	var pl Planner
 	cfg := game.DefaultConfig()
+	cfg.EnableMacroNav = false // Exercise local branch anchors in the FlatNav fallback.
 	pl.Decide(context.Background(), w, cfg)
 	a, b := pl.routes["a"], pl.routes["b"]
 	if !a.anchored || !b.anchored || a.branchAnchor.Dist(b.branchAnchor) < 10 || pl.nav.gen != 1 {

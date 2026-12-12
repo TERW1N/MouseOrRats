@@ -133,7 +133,7 @@ func (t *Tracker) siteFor(p game.Point) int {
 	nearest, distance := -1, 6
 	for i, s := range t.sites {
 		for _, cell := range s.cells {
-			if d := cell.Dist(p); d < distance {
+			if d := cell.Dist(p); d < distance && t.roomConnected(cell, p) {
 				nearest, distance = i, d
 			}
 		}
@@ -184,10 +184,74 @@ func (t *Tracker) mergeSpawnSites(groups map[int]bool, target int, anchor game.P
 	t.surveyCount = -1
 }
 
-// All positions at one verified birth belong to one room, even when the
-// two ends are farther apart than the radius of an individual observation.
-// A historical mouse with no current life contributes only its position.
+// Record an outward crossing only after the arena grants spawn immunity.
+func (t *Tracker) observeDoor(from game.Point, path []game.Point, group int) {
+	w := &t.World
+	for _, q := range path {
+		if w.Grid[from].Kind == game.Spawn && w.Grid[from].SpawnGroup == group && w.Grid[q].Kind != game.Spawn {
+			for i, dir := range game.Directions {
+				side := game.Directions[(i+1)%4].Delta()
+				if from.Add(dir.Delta()) == q && w.Grid[from.Add(side)].Kind == game.Wall && w.Grid[from.Sub(side)].Kind == game.Wall {
+					w.SpawnDoors[from] = dir
+				}
+			}
+		}
+		from = q
+	}
+}
+
+// Birth observations can bridge unseen floor, but cannot cross a known wall
+// into a different room. Restrict the connection to the footprint of the room.
+func (t *Tracker) roomConnected(a, b game.Point) bool {
+	if a == b {
+		return true
+	}
+	const radius = 12
+	if a.Dist(b) > 2*radius {
+		return false
+	}
+	lo := game.Point{min(a[0], b[0]) - 1, min(a[1], b[1]) - 1}
+	hi := game.Point{max(a[0], b[0]) + 1, max(a[1], b[1]) + 1}
+	queue := []game.Point{a}
+	seen := map[game.Point]bool{a: true}
+	for i := 0; i < len(queue); i++ {
+		for _, dir := range game.Directions {
+			q := queue[i].Add(dir.Delta())
+			if q[0] < lo[0] || q[0] > hi[0] || q[1] < lo[1] || q[1] > hi[1] || seen[q] || t.World.Grid[q].Kind == game.Wall {
+				continue
+			}
+			if q == b {
+				return true
+			}
+			seen[q] = true
+			queue = append(queue, q)
+		}
+	}
+	return false
+}
+
+// Split birth observations at solid walls before merging personal spawn sites.
 func (t *Tracker) confirmCohort(mice []game.Mouse) {
+	for len(mice) > 0 {
+		component := []game.Mouse{mice[0]}
+		remaining := slices.Clone(mice[1:])
+		for i := 0; i < len(component); i++ {
+			rest := remaining[:0]
+			for _, m := range remaining {
+				if t.roomConnected(component[i].Position, m.Position) {
+					component = append(component, m)
+				} else {
+					rest = append(rest, m)
+				}
+			}
+			remaining = rest
+		}
+		t.confirmRoomGroup(component)
+		mice = remaining
+	}
+}
+
+func (t *Tracker) confirmRoomGroup(mice []game.Mouse) {
 	if len(mice) == 0 {
 		return
 	}
@@ -198,7 +262,7 @@ func (t *Tracker) confirmCohort(mice []game.Mouse) {
 			groups[cell.SpawnGroup] = true
 		}
 		for _, site := range t.sites {
-			if slices.ContainsFunc(site.cells, func(p game.Point) bool { return p.Dist(m.Position) < 6 }) {
+			if slices.ContainsFunc(site.cells, func(p game.Point) bool { return p.Dist(m.Position) < 6 && t.roomConnected(p, m.Position) }) {
 				groups[site.group] = true
 			}
 		}

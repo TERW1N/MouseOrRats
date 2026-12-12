@@ -471,7 +471,7 @@ func TestHiddenTeleportFromRollingLogs(t *testing.T) {
 		t.Fatal("rolling log or hidden event mismatch")
 	}
 	_, _, asked := b.decide(context.Background(), e, 0, s)
-	if !asked || b.tracker.World.TrapsKnown[p] != (game.Trap{Type: "teleport", ActiveAgainTurn: 7}) {
+	if !asked || b.tracker.World.TrapsKnown[p] != (game.Trap{Type: "teleport", ActiveAgainTurn: 6}) {
 		t.Fatal(asked, b.tracker.World.TrapsKnown)
 	}
 }

@@ -84,6 +84,7 @@ type summaryAPI struct {
 	roundPolls int
 	logPolls   int
 	inLobby    *liveSummary
+	atBoundary *liveSummary
 }
 
 func (f *summaryAPI) GetArena(ctx context.Context) (api.ArenaResp, api.RawHTTP, error) {
@@ -130,6 +131,18 @@ func (f *summaryAPI) GetRounds(ctx context.Context) (api.RoundsResp, api.RawHTTP
 	return r, raw(200, r), nil
 }
 
+type summaryPlanner struct {
+	strategy.Planner
+	api *summaryAPI
+}
+
+func (p *summaryPlanner) Decide(ctx context.Context, w *game.World, c game.Config) game.TickDecision {
+	if w.RoundID == "second" {
+		p.api.atBoundary = readLive(p.api.t, p.api.path)
+	}
+	return p.Planner.Decide(ctx, w, c)
+}
+
 func TestRunnerPublishesEveryFiveTurnsAndOnBothRoundBoundaries(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -147,16 +160,16 @@ func TestRunnerPublishesEveryFiveTurnsAndOnBothRoundBoundaries(t *testing.T) {
 		f.arenas = append(f.arenas, s)
 	}
 	f.arenas = append(f.arenas, game.Snapshot{RoundID: "second", TurnNo: 1, NextTurnIn: .23})
-	r := Runner{API: f, Config: &game.ConfigFile{Path: "../../configs/bot.json"}, Planner: new(strategy.Planner),
+	r := Runner{API: f, Config: &game.ConfigFile{Path: "../../configs/bot.json"}, Planner: &summaryPlanner{api: f},
 		Recorder: record.New(dir), Out: io.Discard, Log: log.New(io.Discard, "", 0)}
 	if err := r.Run(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if len(f.beforeMove) != 6 || f.beforeMove[0] != nil || f.beforeMove[1] != nil || f.beforeMove[2] != nil {
+	if len(f.beforeMove) != 5 || f.beforeMove[0] != nil || f.beforeMove[1] != nil || f.beforeMove[2] != nil {
 		t.Fatal("unexpected publication before turn five", f.beforeMove)
 	}
-	for i, turn := range []int{5, 5, 7} {
-		s := f.beforeMove[i+3]
+	for i, s := range []*liveSummary{f.beforeMove[3], f.beforeMove[4], f.atBoundary} {
+		turn := []int{5, 5, 7}[i]
 		if s == nil || s.RoundID != "first" || s.TurnNo != turn || s.ActiveMice != 1 || s.CoinsCarried != 2 ||
 			s.BestMousePos == nil || *s.BestMousePos != mouse.Position || s.MinDistToCenter == nil || *s.MinDistToCenter != 2.2 ||
 			s.KnownCells != 1 || s.Trips != 1 || s.InvalidMoves != 1 || s.DamageEvents.Ball != 1 ||

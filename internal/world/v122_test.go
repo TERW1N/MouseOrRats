@@ -33,7 +33,7 @@ func TestMixedRollingLogAfterT127Restart(t *testing.T) {
 	}
 	tr.ApplyLogs(batch)
 	tr.ApplyLogs(batch)
-	for q, want := range map[point]int{fresh: 135, old: 0, ambiguous: 0} {
+	for q, want := range map[point]int{fresh: 134, old: 0, ambiguous: 0} {
 		if v, ok := tr.World.TrapsKnown[q]; !ok || v.ActiveAgainTurn != want {
 			t.Fatal(q, v, want)
 		}

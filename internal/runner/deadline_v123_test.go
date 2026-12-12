@@ -90,6 +90,9 @@ func TestPostMoveDeadlineColdArenaAndWarmRTT(t *testing.T) {
 				p.arenas = append(p.arenas, game.Snapshot{RoundID: "r", TurnNo: 2, NextTurnIn: .63},
 					game.Snapshot{RoundID: "r", TurnNo: 3, NextTurnIn: .96, Moves: []game.MoveResult{{Reason: "trap"}}})
 			}
+			for i := range p.arenas {
+				p.arenas[i].Mice = []game.Mouse{{ID: "a", HP: 100}}
+			}
 			p.stopAfter = len(p.arenas)
 			r := Runner{API: p, Planner: p, Config: &game.ConfigFile{Path: "../../configs/bot.json"}, Recorder: record.New(t.TempDir()), Out: io.Discard, Log: log.New(io.Discard, "", 0)}
 			err := r.Run(ctx)

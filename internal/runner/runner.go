@@ -167,6 +167,9 @@ func summary(out io.Writer, w *game.World, rtt time.Duration, notes []string) {
 		w.TurnNo, len(w.Mice), coins, len(w.Grid), exit, rtt.Milliseconds(), w.NextTurnIn, problems)
 }
 func (r *Runner) Run(ctx context.Context) (err error) {
+	if r.Config == nil {
+		r.Config = &game.ConfigFile{Value: game.DefaultConfig()}
+	}
 	var t world.Tracker
 	var live *roundTelemetry
 	var wantLogs bool
@@ -374,22 +377,25 @@ func (r *Runner) Run(ctx context.Context) (err error) {
 		for _, n := range notes {
 			r.Log.Print(n)
 		}
-		moveCtx, endMove := context.WithDeadline(ctx, turnEnd.Add(-moveMargin))
 		var move api.RawHTTP
-		moveErr := moveCtx.Err()
-		if moveErr == nil {
-			_, move, moveErr = r.API.PostMove(moveCtx, d.Command)
-			r.observePost(ctx, move, moveErr)
-		}
-		endMove()
-		if err := appendHTTP(record.Exchange("move", id, turn, move, moveErr)); err != nil {
-			return err
-		}
-		if moveErr == nil {
-			t.Remember(d.Command)
-		} else {
-			r.Log.Printf("move [%d]: %v", turn, moveErr)
-			notes = append(notes, moveErr.Error())
+		var moveErr error
+		if len(s.Mice) > 0 || d.Command.Recall {
+			moveCtx, endMove := context.WithDeadline(ctx, turnEnd.Add(-moveMargin))
+			moveErr = moveCtx.Err()
+			if moveErr == nil {
+				_, move, moveErr = r.API.PostMove(moveCtx, d.Command)
+				r.observePost(ctx, move, moveErr)
+			}
+			endMove()
+			if err := appendHTTP(record.Exchange("move", id, turn, move, moveErr)); err != nil {
+				return err
+			}
+			if moveErr == nil {
+				t.Remember(d.Command)
+			} else {
+				r.Log.Printf("move [%d]: %v", turn, moveErr)
+				notes = append(notes, moveErr.Error())
+			}
 		}
 		if remaining := time.Until(turnEnd); wantLogs && !polled && ctx.Err() == nil && remaining >= postReserve {
 			short, cancel := context.WithDeadline(ctx, minTime(time.Now().Add(earlyLogTimeout), turnEnd.Add(-120*time.Millisecond)))

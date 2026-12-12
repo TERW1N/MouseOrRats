@@ -1,12 +1,15 @@
 package game
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"time"
 )
+
+const MaxMacroExpansionsPerTurn = 3200
 
 type Weights struct {
 	Coins          float64 `json:"coins"`
@@ -20,34 +23,49 @@ type Weights struct {
 	CenterProgress float64 `json:"centerProgress"`
 }
 type Config struct {
-	PriorCenter        *Point  `json:"priorCenter"`
-	InitialRadius      float64 `json:"initialRadius"`
-	RadialWeight       float64 `json:"radialWeight"`
-	UnwalkedPenalty    int     `json:"unwalkedPenalty"`
-	CarryThreshold     int     `json:"carryThreshold"`
-	BeltCarryThreshold int     `json:"beltCarryThreshold"`
-	SafetyMargin       int     `json:"safetyMargin"`
-	TurnSeconds        float64 `json:"turnSeconds"`
-	LootMaxAge         int     `json:"lootMaxAge"`
-	EnableRecall       bool    `json:"enableRecall"`
-	RecallThreshold    int     `json:"recallThreshold"` // Server requires strictly fewer active mice.
-	Weights            Weights `json:"weights"`
+	// Limit the shared survey work when multiple mice can continue on the local field.
+	MacroSquadBudget int `json:"macroSquadBudget,omitempty"`
+	// A nil phase override inherits the common weights, including in legacy JSON.
+	BankWeights               *Weights `json:"bankWeights,omitempty"`
+	SurveyWeights             *Weights `json:"surveyWeights,omitempty"`
+	PriorCenter               *Point   `json:"priorCenter"`
+	InitialRadius             float64  `json:"initialRadius"`
+	RadialWeight              float64  `json:"radialWeight"`
+	UnwalkedPenalty           int      `json:"unwalkedPenalty"`
+	CarryThreshold            int      `json:"carryThreshold"`
+	BeltCarryThreshold        int      `json:"beltCarryThreshold"`
+	SafetyMargin              int      `json:"safetyMargin"`
+	TurnSeconds               float64  `json:"turnSeconds"`
+	LootMaxAge                int      `json:"lootMaxAge"`
+	EnableRecall              bool     `json:"enableRecall"`
+	EnableMacroNav            bool     `json:"enableMacroNav"`
+	EnableDualScout           bool     `json:"enableDualScout"`
+	EnableTrip1PostExitRecall bool     `json:"enableTrip1PostExitRecall"`
+	EnablePreExitSoloRecall   bool     `json:"enablePreExitSoloRecall"`
+	EnableBankNow             bool     `json:"enableBankNow"`
+	RecallThreshold           int      `json:"recallThreshold"` // Server requires strictly fewer active mice.
+	Weights                   Weights  `json:"weights"`
 }
 
 func DefaultConfig() Config {
 	return Config{PriorCenter: &Point{455, 455}, InitialRadius: 442, RadialWeight: 2.2, UnwalkedPenalty: 14, CarryThreshold: 4, BeltCarryThreshold: 6, SafetyMargin: 5, TurnSeconds: 1.5,
+		MacroSquadBudget: 200, EnableMacroNav: true, EnableDualScout: true, EnableTrip1PostExitRecall: true, EnablePreExitSoloRecall: true, EnableBankNow: true,
 		LootMaxAge: 35, EnableRecall: true, RecallThreshold: 3,
 		Weights: Weights{Coins: 15, Cheese: 9, Bag: 18, Boots: 42, Belt: 30, Armor: 17, Cap: 12, Frontier: 5, CenterProgress: 0.18}}
 }
 func (c Config) validate() error {
-	if c.UnwalkedPenalty < 0 || c.InitialRadius <= 0 || c.RadialWeight < 0 || c.CarryThreshold <= 0 || c.BeltCarryThreshold <= 0 || c.SafetyMargin < 0 ||
+	if c.MacroSquadBudget < 0 || c.MacroSquadBudget > MaxMacroExpansionsPerTurn || c.UnwalkedPenalty < 0 || c.InitialRadius <= 0 || c.RadialWeight < 0 || c.CarryThreshold <= 0 || c.BeltCarryThreshold <= 0 || c.SafetyMargin < 0 ||
 		c.TurnSeconds < 0.001 || c.TurnSeconds > 3600 || c.LootMaxAge < 0 || c.RecallThreshold < 1 {
 		return errors.New("strategy parameters out of range")
 	}
-	w := c.Weights
-	for _, v := range []float64{w.Coins, w.Cheese, w.Bag, w.Boots, w.Belt, w.Armor, w.Cap, w.Frontier, w.CenterProgress} {
-		if v < 0 {
-			return errors.New("strategy weights must be nonnegative")
+	for _, w := range []*Weights{&c.Weights, c.SurveyWeights, c.BankWeights} {
+		if w == nil {
+			continue
+		}
+		for _, v := range [...]float64{w.Coins, w.Cheese, w.Bag, w.Boots, w.Belt, w.Armor, w.Cap, w.Frontier, w.CenterProgress} {
+			if v < 0 {
+				return errors.New("strategy weights must be nonnegative")
+			}
 		}
 	}
 	return nil
@@ -61,6 +79,12 @@ type ConfigFile struct {
 }
 
 func (f *ConfigFile) Reload() error {
+	if f.Path == "" {
+		if f.Value == (Config{}) {
+			f.Value = DefaultConfig()
+		}
+		return nil
+	}
 	file, err := os.Open(f.Path)
 	if err != nil {
 		return err
@@ -71,7 +95,11 @@ func (f *ConfigFile) Reload() error {
 		return err
 	}
 	defaults := DefaultConfig()
-	next := &defaults
+	next := &struct {
+		*Config
+		Survey json.RawMessage `json:"surveyWeights"`
+		Bank   json.RawMessage `json:"bankWeights"`
+	}{Config: &defaults}
 	dec := json.NewDecoder(file)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&next); err != nil {
@@ -83,9 +111,29 @@ func (f *ConfigFile) Reload() error {
 	if err := dec.Decode(new(any)); err != io.EOF {
 		return errors.New("expected one config object")
 	}
+	// Decode phase overrides against the complete common weights, regardless
+	// of JSON property order. An explicit zero remains a valid weight.
+	if next.SurveyWeights, err = phaseWeights(next.Survey, next.Weights); err != nil {
+		return err
+	}
+	if next.BankWeights, err = phaseWeights(next.Bank, next.Weights); err != nil {
+		return err
+	}
 	if err := next.validate(); err != nil {
 		return err
 	}
-	f.Value, f.mtime = *next, info.ModTime()
+	f.Value, f.mtime = *next.Config, info.ModTime()
 	return nil
+}
+
+func phaseWeights(raw json.RawMessage, base Weights) (*Weights, error) {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&base); err != nil {
+		return nil, err
+	}
+	return &base, nil
 }

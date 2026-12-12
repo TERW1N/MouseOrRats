@@ -48,7 +48,7 @@ func TestPostBackoff50To300ms(t *testing.T) {
 	defer cancel()
 	p := &rttJump{fixtureAPI: fixtureAPI{t: t, cancel: cancel}}
 	for turn := 1; turn <= 4; turn++ {
-		p.arenas = append(p.arenas, game.Snapshot{RoundID: "r", TurnNo: turn, NextTurnIn: .68})
+		p.arenas = append(p.arenas, game.Snapshot{RoundID: "r", TurnNo: turn, Mice: []game.Mouse{{ID: "a", HP: 100}}, NextTurnIn: .68})
 	}
 	r := Runner{API: p, Planner: p, Config: &game.ConfigFile{Path: "../../configs/bot.json"}, Recorder: record.New(t.TempDir()), Out: io.Discard, Log: log.New(io.Discard, "", 0)}
 	p.runner = &r

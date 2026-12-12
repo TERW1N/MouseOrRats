@@ -2,6 +2,7 @@ package strategy
 
 import (
 	"math"
+	"slices"
 
 	"datsescape/internal/game"
 )
@@ -63,27 +64,52 @@ type routeVisit struct {
 	observed                bool
 }
 
+type lootAttempt struct {
+	best, misses, turn, deferUntil int
+}
+
 type routeState struct {
-	sectorVisits                      map[game.Point]int
-	recentEnds                        [24]routeVisit
-	discoveries, lootChanges          int
-	inventory                         game.Inventory
-	loopSectors                       map[game.Point]int
-	escapeSteps, escapeMeasuredTurn   int
-	blocked                           map[game.Point]int
-	pockets                           [4]stalePocket
-	nextPocket                        int
-	progressTurn                      int
-	progressBest                      float64
-	escapeGoal                        game.Point
-	hasEscapeGoal                     bool
-	branchAnchor, oldAnchor, pocket   game.Point
-	anchored, avoidOld                bool
-	best, checkpoint                  float64
-	StallStreak, CollisionStreak      int
-	skipLootUntil                     int
-	lastTurn, escapeUntil, avoidUntil int
-	rotation                          int
+	bankRem, bankMiss                    int
+	bankActive                           bool
+	pursuit                              game.Point
+	pursuitTurn, pursuitSteps            int
+	pursuitCritical                      bool
+	lootAttempts                         map[game.Point]lootAttempt
+	scoutSlot                            int
+	macroAvoid                           [4]stalePocket
+	nextAvoid                            int
+	macroPath                            []game.Point
+	macroExpected                        game.Point
+	macroIssued                          int
+	macroGoal                            game.Point
+	macroFirst                           game.Dir
+	macroRem, macroTurn, macroNoProgress int
+	wasScout                             bool
+	soloSince                            int
+	soloActive                           bool
+	soloBest, soloFront                  float64
+	bagTurn, bagFailures, bagBest        int
+	bagTarget, lastBag                   game.Point
+	sectorVisits                         map[game.Point]int
+	recentEnds                           [24]routeVisit
+	discoveries, lootChanges             int
+	inventory                            game.Inventory
+	loopSectors                          map[game.Point]int
+	escapeSteps, escapeMeasuredTurn      int
+	blocked                              map[game.Point]int
+	pockets                              [4]stalePocket
+	nextPocket                           int
+	progressTurn                         int
+	progressBest                         float64
+	escapeGoal                           game.Point
+	hasEscapeGoal                        bool
+	branchAnchor, oldAnchor, pocket      game.Point
+	anchored, avoidOld                   bool
+	best, checkpoint                     float64
+	StallStreak, CollisionStreak         int
+	skipLootUntil                        int
+	lastTurn, escapeUntil, avoidUntil    int
+	rotation                             int
 }
 
 func (p *Planner) syncRoutes(w *game.World) {
@@ -132,11 +158,32 @@ func (p *Planner) syncRoutes(w *game.World) {
 		}
 		if r.lastTurn+1 != w.TurnNo {
 			r.StallStreak, r.CollisionStreak = 0, 0
+			r.progressBest, r.progressTurn = dist, w.TurnNo
+			r.soloActive = false
+			r.bankActive = false
+			r.macroPath = r.macroPath[:0]
+			r.macroGoal, r.macroFirst = game.Point{}, ""
+			for i := range p.macro {
+				if p.macro[i].owner == r {
+					p.macro[i].owner = nil
+				}
+			}
+			r.bagFailures, r.bagTurn = 0, 0
+			clear(r.lootAttempts)
 			r.recentEnds = [24]routeVisit{}
 			r.escapeUntil, r.hasEscapeGoal = 0, false
 			r.best, r.checkpoint = dist, dist
 		}
 		r.lastTurn = w.TurnNo
+		if len(w.Mice) != 1 || m.Pocket.Coins != 0 || len(w.Confirmed) > 0 {
+			r.soloActive = false
+		}
+		r.observeBag(w, m)
+		for q, attempt := range r.lootAttempts {
+			if w.TurnNo-attempt.turn > 60 || w.Loot[q] == (game.Loot{}) {
+				delete(r.lootAttempts, q)
+			}
+		}
 		r.sectorVisits[sector(m.Position)]++
 		for q, until := range r.blocked {
 			if until <= w.TurnNo {
@@ -345,6 +392,9 @@ func (d *dispatch) escapeWaypoint(j *job) (game.Point, bool) {
 			// Prefer the nearest unexplored branch off the circuit. A horizon
 			// waypoint remains available when no frontier is visible yet.
 			score = int64(steps*floorCost + min(50, count)*100)
+			if d.cfg.EnableMacroNav {
+				score += int64(q.Dist(d.nav.center)) * 2
+			}
 			if !fog && !d.nav.frontier(id) {
 				score += 10000
 			}
@@ -413,7 +463,7 @@ func (d *dispatch) assignBranches() {
 	for i := range d.jobs {
 		j := &d.jobs[i]
 		r, m, s := j.route, j.mouse, j.search
-		if j.mode != "" || j.spawn || !scout(m) || m.Position.Dist(d.nav.center) <= localRadius {
+		if j.mode != "" || j.spawn || d.hasMacroLeader() && !j.macroScout || !scout(m) || m.Position.Dist(d.nav.center) <= localRadius {
 			continue
 		}
 		if !r.anchored {
@@ -499,7 +549,7 @@ func (d *dispatch) escortCouriers() {
 	for i := range d.jobs {
 		j := &d.jobs[i]
 		m, s := j.mouse, j.search
-		if j.mode != "" || j.spawn || scout(m) || m.Equipment.Cap > 0 || m.Pocket.Cheese > 0 ||
+		if j.mode != "" || j.spawn || j.macroScout || !d.cfg.EnableDualScout && m.Pocket.Cheese > 0 || (scout(m) && !d.hasMacroLeader()) || m.Equipment.Cap > 0 && !d.hasMacroLeader() ||
 			len(d.w.OwnSafe) == 0 || !d.free(m, m.Position) || d.w.TurnNo-j.route.progressTurn >= 10 {
 			continue
 		}
@@ -510,7 +560,10 @@ func (d *dispatch) escortCouriers() {
 		var leader game.Mouse
 		nearest := localRadius + 1
 		for _, peer := range d.w.Mice {
-			if peer.ID == m.ID || peer.HP <= 50 && peer.Equipment.Cap == 0 || !needsSupplies(m) && !scout(peer) {
+			if d.hasMacroLeader() && (d.routes[peer.ID] == nil || !d.routes[peer.ID].wasScout) {
+				continue
+			}
+			if peer.ID == m.ID || peer.HP <= 50 && peer.Equipment.Cap == 0 || !d.hasMacroLeader() && !needsSupplies(m) && !scout(peer) {
 				continue
 			}
 			steps := s.steps(peer.Position)
@@ -549,6 +602,181 @@ func (d *dispatch) escortCouriers() {
 			d.claim(j, "follow scout", target)
 		} else if needsSupplies(m) && nearest <= m.Speed+2 && !d.w.BallDangerSoft[m.Position] {
 			j.mode, j.target = "wait for scout", m.Position
+		}
+	}
+}
+
+func (d *dispatch) hasMacroLeader() bool {
+	for i := range d.jobs {
+		if d.jobs[i].macroScout {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *routeState) observeBag(w *game.World, m game.Mouse) {
+	if r.bagTurn != w.TurnNo-1 || w.LastAccepted.RoundID != w.RoundID || w.LastAccepted.TurnNo != r.bagTurn ||
+		!slices.ContainsFunc(w.LastAccepted.Mice, func(a game.MouseAction) bool { return a.ID == m.ID }) {
+		r.bagFailures = 0
+		return
+	}
+	p := r.bagTarget
+	if !w.Loot[p].Bag {
+		r.bagFailures = 0
+		return
+	}
+	inv := game.Inventory{Pocket: m.Pocket, Equipment: m.Equipment}
+	dist := m.Position.Dist(p)
+	if r.lastBag != p || inv != r.inventory {
+		r.lastBag, r.bagBest, r.bagFailures = p, dist, 0
+		return
+	}
+	if dist < r.bagBest {
+		r.bagBest, r.bagFailures = dist, 0
+		return
+	}
+	r.bagFailures++
+	if r.bagFailures >= 2 || dist == 0 {
+		w.BlockBag(m, p)
+	}
+}
+
+func (d *dispatch) soloRecall(j *job) bool {
+	m, r, w := j.mouse, j.route, d.w
+	if m.Pocket.Coins != 0 || j.spawn || w.TurnsRemaining() < 185 || w.RoundEndAt.IsZero() {
+		r.soloActive = false
+		return false
+	}
+	radius := radial(m.Position, d.nav.center)
+	if !r.soloActive || r.soloBest-radius >= 10 {
+		r.soloSince, r.soloBest, r.soloFront, r.soloActive = w.TurnNo, radius, radius, true
+	}
+	for _, slot := range j.search.order[:j.search.count] {
+		q := j.search.point(int(slot))
+		steps := int(j.search.localDist[slot])
+		if l, ok := w.Loot[q]; ok && steps <= 2*m.Speed && q != m.Position && l.LastSeenTurn+d.cfg.LootMaxAge >= w.TurnNo {
+			if detour, ok := d.detour(j, q); ok && d.lootValue(m, q, detour) > 0 {
+				return false
+			}
+		}
+		if radial(q, d.nav.center) <= r.soloFront-10 && d.nav.strictFrontier(d.nav.index(q)) {
+			r.soloSince, r.soloFront = w.TurnNo, radial(q, d.nav.center)
+		}
+	}
+	if len(r.macroPath) > 0 {
+		if f := radial(r.macroGoal, d.nav.center); f <= r.soloFront-10 {
+			r.soloSince, r.soloFront = w.TurnNo, f
+		}
+	}
+	return w.TurnNo-r.soloSince >= 60
+}
+
+// Reserve a whole connected uncertain sweep, including an ally holding
+// position there. Two different landing cells can still share the same ball.
+func (d *dispatch) reserveSoft(start game.Point, path []game.Point) {
+	if len(d.w.BallDangerSoft) == 0 {
+		return
+	}
+	var queue []game.Point
+	add := func(p game.Point) {
+		if !d.w.BallDangerSoft[p] || d.sharedSoft[p] {
+			return
+		}
+		if d.sharedSoft == nil {
+			d.sharedSoft = make(map[game.Point]bool)
+		}
+		d.sharedSoft[p] = true
+		queue = append(queue, p)
+	}
+	if len(path) == 0 {
+		add(start)
+	}
+	for _, p := range path {
+		add(p)
+	}
+	for i := 0; i < len(queue); i++ {
+		for _, dir := range game.Directions {
+			add(queue[i].Add(dir.Delta()))
+		}
+	}
+}
+func (d *dispatch) sharedRisk(m game.Mouse, p game.Point) bool {
+	return m.HP <= 75 && m.Equipment.Cap == 0 && d.sharedSoft[p]
+}
+
+// Follow the scout's last completed walk. Shortest paths alone can take the
+// inside of a bend through untested tiles; rank the actual verified trail.
+func (d *dispatch) followClearedSteps() {
+	w := d.w
+	surveying := len(w.Confirmed) == 0
+	sent := w.LastAccepted
+	if sent.RoundID != w.RoundID || sent.TurnNo != w.TurnNo-1 {
+		return
+	}
+	for i := range d.jobs {
+		j := &d.jobs[i]
+		m := j.mouse
+		if j.mode != "" || j.macroScout || j.spawn || j.route.StallStreak >= 8 {
+			continue
+		}
+		if !surveying && (m.Equipment.Cap > 0 || m.Pocket.Cheese > 0 || m.HP > 50 && m.Pocket.Coins < 3 || m.Position.Dist(w.Confirmed[0]) <= 3*m.Speed) {
+			continue
+		}
+		best := -1
+		var target game.Point
+		for _, a := range sent.Mice {
+			r := d.routes[a.ID]
+			if r == nil || surveying && !r.wasScout || a.ID == m.ID || len(a.Path) == 0 {
+				continue
+			}
+			prev := r.recentEnds[(w.TurnNo-1)%len(r.recentEnds)]
+			if !prev.observed || prev.turn != w.TurnNo-1 || !slices.ContainsFunc(w.Moves, func(move game.MoveResult) bool {
+				return move.MouseID == a.ID && move.Completed && move.Steps == len(a.Path)
+			}) {
+				continue
+			}
+			for k, q := range a.Path {
+				dist := j.search.steps(q)
+				if dist <= 0 || dist > 2*m.Speed || !w.OwnSafe[q] || !d.free(m, q) || d.targets[q] {
+					continue
+				}
+				// A trail behind the follower should not send it back outside.
+				if radial(q, d.nav.center) > radial(m.Position, d.nav.center)+float64(m.Speed) {
+					continue
+				}
+				path := j.search.path(q, m.Speed)
+				if !d.safePath(j, path) {
+					continue
+				}
+				end := path[len(path)-1]
+				if !w.OwnSafe[end] || d.ends[end] != "" || d.targets[end] {
+					continue
+				}
+				fresh := 0
+				for _, step := range path {
+					if !w.OwnSafe[step] {
+						fresh++
+					}
+				}
+				// Stay behind the moving scout. Do not run back to an old landing
+				// when a peer stopped for loot or returned along the same branch.
+				progress := int(d.nav.distance(d.nav.index(m.Position)) - d.nav.distance(d.nav.index(end)))
+				forward := end.Dist(a.Path[len(a.Path)-1]) < m.Position.Dist(a.Path[len(a.Path)-1])
+				if !forward || progress <= 0 && (!surveying || r.macroGoal.Dist(end) >= r.macroGoal.Dist(m.Position)) || !surveying && fresh > 1 {
+					continue
+				}
+				score := 80 + k + min(progress/floorCost, m.Speed) - 10*fresh - 2*max(0, dist-m.Speed)
+				if w.Loot[end].Coins > 0 || w.Loot[end].Cheese > 0 {
+					score += 12
+				}
+				if score > best {
+					best, target = score, end
+				}
+			}
+		}
+		if best >= 0 {
+			d.claim(j, "follow scout", target)
 		}
 	}
 }

@@ -312,6 +312,8 @@ type World struct {
 	Loot               map[Point]Loot
 	BagBlocked         map[string]map[Point]string
 	TrapsKnown         map[Point]Trap
+	TempTrapCaution    map[Point]int // Last ambiguous firing, in executed turns.
+	SpawnDoors         map[Point]Dir // Observed outward crossings with newly granted immunity.
 	TrackedBalls       []TrackedBall
 	BallDangerHard     map[Point]int   // Confirmed passages plus stationary parking hazards.
 	BallParking        map[Point]int   // Visible inactive balls, hazardous only at a landing.
@@ -319,6 +321,7 @@ type World struct {
 	OwnSafe, EnemySafe map[Point]bool
 	BallDangerSoft     map[Point]bool
 	NextBallSweep      map[Point]bool // Known part of the next turn's sweep from an observed ball.
+	DashNextSoft       map[Point]bool // Opponent can dash after its current cooldown expires.
 	DashDanger         map[Point]bool
 	DashHits           map[Point][4]int // Number of distinct attackers by strike direction (Directions order).
 	Visits             map[Point]int    // Turns on which a mouse actually ended on the cell.
@@ -345,9 +348,30 @@ func (w *World) SetCell(p Point, c Cell) {
 	}
 }
 
+func (w *World) BlockBag(m Mouse, p Point) {
+	if w.BagBlocked == nil {
+		w.BagBlocked = make(map[string]map[Point]string)
+	}
+	if w.BagBlocked[m.ID] == nil {
+		w.BagBlocked[m.ID] = make(map[Point]string)
+	}
+	w.BagBlocked[m.ID][p] = m.InventorySig()
+}
+
 func (w *World) MarkNavDirty(p Point) {
 	w.GridVersion++
 	w.DirtyCells = append(w.DirtyCells, p)
+}
+
+// Unidentified stops remain suspect for twelve turns. A carrier cannot risk
+// the rearming window before the log identifies the source.
+func (w *World) CautionAt(p Point) bool {
+	n, ok := w.TempTrapCaution[p]
+	return ok && w.TurnNo <= n+12
+}
+func (w *World) CautionDanger(m Mouse, p Point) bool {
+	n, ok := w.TempTrapCaution[p]
+	return ok && w.TurnNo >= n+4 && w.TurnNo <= n+12 && (m.Pocket.Coins > 0 || m.HP <= 50)
 }
 
 func (w *World) Hazard(p Point, cap int) bool {

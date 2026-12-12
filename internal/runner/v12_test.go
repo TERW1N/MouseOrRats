@@ -25,12 +25,14 @@ func TestNativeExitOnRepeatedArenaInRunAndReplay(t *testing.T) {
 	s := game.Snapshot{RoundID: "repeat", TurnNo: 1, NextTurnIn: .23, Size: &[2]int{11, 11}}
 	late, next := s, s
 	late.EvacuationCells, next.TurnNo = []game.Point{{3, 4}}, 2
-	f := &fixtureAPI{t: t, cancel: cancel, stopAfter: 2, arenas: []game.Snapshot{s, late, next}}
+	f := &fixtureAPI{t: t, cancel: cancel, stopOnExhaustion: true, arenas: []game.Snapshot{s, late, next}}
 	dir := t.TempDir()
+	next.Moves = []game.MoveResult{{Reason: "invalid"}}
+	f.arenas[2] = next
 	var live, replay bytes.Buffer
 	r := Runner{API: f, BaseURL: "https://fixture.invalid", Planner: new(strategy.Planner),
 		Config: &game.ConfigFile{Path: "../../configs/bot.json"}, Recorder: record.New(dir), Out: &live, Log: log.New(io.Discard, "", 0)}
-	if err := r.Run(ctx); !errors.Is(err, context.Canceled) || f.posts != 2 || f.arenasRead != 3 {
+	if err := r.Run(ctx); !errors.Is(err, context.Canceled) || f.posts != 0 || f.arenasRead != 3 {
 		t.Fatal(err, f.sequence)
 	}
 	known, err := readKnownExit(filepath.Join(dir, "known_exit.json"))
@@ -44,6 +46,9 @@ func TestNativeExitOnRepeatedArenaInRunAndReplay(t *testing.T) {
 	data, err := os.ReadFile(files[0])
 	if err != nil {
 		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(`"kind":"move"`)) || bytes.Count(data, []byte(`"kind":"tick_summary"`)) != 2 || !slices.Contains(f.sequence, "logs") || r.postCount != 0 {
+		t.Fatal("empty-turn POST, telemetry or log polling", f.sequence)
 	}
 	if err := Replay(context.Background(), bytes.NewReader(data), &replay, new(strategy.Planner), r.Config.Value); err != nil {
 		t.Fatal(err)
@@ -103,7 +108,7 @@ func TestLogsBeforeDecisionOrAfterMoveOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			f := &earlyAPI{fixtureAPI: fixtureAPI{t: t, cancel: cancel, arenas: []game.Snapshot{{RoundID: "r", TurnNo: 8, NextTurnIn: tc.seconds, Moves: []game.MoveResult{{MouseID: "a", Reason: "trap"}}}}}, delay: tc.delay, before: tc.before, timeout: tc.timeout}
+			f := &earlyAPI{fixtureAPI: fixtureAPI{t: t, cancel: cancel, arenas: []game.Snapshot{{RoundID: "r", TurnNo: 8, Mice: []game.Mouse{{ID: "a", HP: 100}}, NextTurnIn: tc.seconds, Moves: []game.MoveResult{{MouseID: "a", Reason: "trap"}}}}}, delay: tc.delay, before: tc.before, timeout: tc.timeout}
 			want := []string{"rounds", "arena", "decide", "move", "logs"}
 			if tc.before {
 				f.stopAfter = 1

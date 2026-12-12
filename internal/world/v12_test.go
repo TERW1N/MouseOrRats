@@ -125,9 +125,12 @@ func TestT726TeleportUsesLastExecutedStep(t *testing.T) {
 	s.TurnNo++
 	s.Moves = []game.MoveResult{{MouseID: id, Reason: "teleport", Steps: 2, Position: &dest}}
 	frame(&tr, s)
-	tr.ApplyLogs([]api.LogMessage{{Message: "mouse " + id + " teleported [83 308] -> [82 311]"}})
-	if len(tr.World.TrapsKnown) != 1 || tr.World.TrapsKnown[path[1]].ActiveAgainTurn != 731 ||
-		len(tr.World.OwnSafe) != 1 || !tr.World.OwnSafe[path[0]] {
+	if len(tr.World.TrapsKnown) != 0 {
+		t.Fatal("unconfirmed teleport")
+	}
+	tr.ApplyLogs([]api.LogMessage{{Time: at.Add(725500 * time.Millisecond).Format(time.RFC3339Nano), Message: "mouse " + id + " teleported [83 308] -> [82 311]"}})
+	if len(tr.World.TrapsKnown) != 1 || tr.World.TrapsKnown[path[1]].ActiveAgainTurn != 730 ||
+		len(tr.World.OwnSafe) != 0 {
 		t.Fatal(tr.World.TrapsKnown, tr.World.OwnSafe)
 	}
 }
@@ -187,7 +190,7 @@ func TestTrapConfirmationKeysMouseAndTurn(t *testing.T) {
 	logs := []api.LogMessage{msg("x", "hit by rolling ball", 10), msg("y", "fell into a hatch", 10), msg("x", "fell into a hatch", 11)}
 	tr.ApplyLogs(logs)
 	tr.ApplyLogs(logs)
-	if len(tr.World.TrapsKnown) != 2 || tr.World.TrapsKnown[b].ActiveAgainTurn != 15 || tr.World.TrapsKnown[c].ActiveAgainTurn != 16 {
+	if len(tr.World.TrapsKnown) != 2 || tr.World.TrapsKnown[b].ActiveAgainTurn != 14 || tr.World.TrapsKnown[c].ActiveAgainTurn != 15 {
 		t.Fatal(tr.World.TrapsKnown)
 	}
 }
@@ -195,18 +198,19 @@ func TestTrapConfirmationKeysMouseAndTurn(t *testing.T) {
 func TestAcceptedTrailsAndEnemyEvidence(t *testing.T) {
 	var tr Tracker
 	en := game.EnemyMouse{Mouse: mouse("e", point{10, 10}, 0)}
-	s := game.Snapshot{RoundID: "r", TurnNo: 5, Enemy: []game.EnemyMouse{en}}
+	s := game.Snapshot{RoundID: "r", TurnNo: 5, Mice: []game.Mouse{mouse("ok", point{0, 0}, 0), mouse("fall", point{0, 1}, 0)}, Enemy: []game.EnemyMouse{en}}
 	frame(&tr, s)
 	tr.Remember(game.Command{RoundID: "r", TurnNo: 5, Mice: []game.MouseAction{
-		{ID: "ok", Path: []point{{1, 0}, {2, 0}, {3, 0}}}, {ID: "fall", Path: []point{{1, 1}, {2, 1}}}}})
+		{ID: "ok", Path: []point{{1, 0}, {2, 0}}}, {ID: "fall", Path: []point{{1, 1}, {2, 1}}}}})
 	pos, fall, bogus := point{2, 0}, point{2, 1}, point{8, 8}
 	s.TurnNo = 6
-	s.Moves = []game.MoveResult{{MouseID: "ok", Steps: 2, Reason: "collision", Position: &pos}, {MouseID: "fall", Steps: 2, Reason: "trap", Position: &fall}, {MouseID: "unsent", Position: &bogus}}
+	s.Mice[0].Position = pos
+	s.Moves = []game.MoveResult{{MouseID: "ok", Steps: 2, Completed: true, Position: &pos}, {MouseID: "fall", Steps: 2, Reason: "trap", Position: &fall}, {MouseID: "unsent", Position: &bogus}}
 	s.Enemy[0].Walked = []point{{11, 10}, {12, 10}}
 	s.Enemy[0].Position = point{12, 10}
 	frame(&tr, s)
 	w := &tr.World
-	if !reflect.DeepEqual(w.OwnSafe, map[point]bool{{1, 0}: true, {2, 0}: true, {1, 1}: true}) || len(w.EnemySafe) != 2 {
+	if !reflect.DeepEqual(w.OwnSafe, map[point]bool{{1, 0}: true, {2, 0}: true}) || len(w.EnemySafe) != 2 {
 		t.Fatal(w.OwnSafe, w.EnemySafe)
 	}
 	s.Moves = nil

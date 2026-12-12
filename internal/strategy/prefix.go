@@ -11,6 +11,11 @@ import (
 // map size. Returning the whole fallback also preserves its endpoint reservations.
 func (d *dispatch) fallback() game.TickDecision {
 	w := d.w
+	// Fallback and normal dispatch are alternative commands. Their
+	// independent reservations must never influence one another.
+	reserved := d.sharedSoft
+	d.sharedSoft = nil
+	defer func() { d.sharedSoft = reserved }()
 	result := game.TickDecision{Command: game.Command{RoundID: w.RoundID, TurnNo: w.TurnNo}, Goals: make(map[string]game.Goal)}
 	claimed := make(map[game.Point]bool)
 	center := w.Estimate.Center
@@ -33,7 +38,7 @@ func (d *dispatch) fallback() game.TickDecision {
 		if m.Speed > 0 {
 			for _, dir := range game.Directions {
 				q := m.Position.Add(dir.Delta())
-				if !movement.CanStep(m.Position, q, false) || claimed[q] || !d.canLand(m, q) || w.StepHazard(q, m.Equipment.Cap) {
+				if !movement.CanStep(m.Position, q, false) || claimed[q] || !d.canLand(m, q) || w.StepHazard(q, m.Equipment.Cap) || w.CautionDanger(m, q) {
 					continue
 				}
 				score := 4 * q.Dist(center)
@@ -49,7 +54,7 @@ func (d *dispatch) fallback() game.TickDecision {
 					}
 					score += 2
 				}
-				if w.BallDangerSoft[q] && m.Equipment.Cap == 0 {
+				if w.BallDangerSoft[q] && m.Equipment.Cap == 0 || w.CautionAt(q) || d.softDash(m, q) {
 					score += 100
 				}
 				rank := 1
@@ -72,11 +77,12 @@ func (d *dispatch) fallback() game.TickDecision {
 		if best != math.MaxInt {
 			path = []game.Point{step}
 		}
-		if m.Speed > 0 && (bestDamage > 0 || len(path) == 0 && (!d.free(m, m.Position) || len(w.DashHits) > 0)) {
+		softLanding := len(path) > 0 && (d.softDash(m, step) || w.CautionAt(step))
+		if m.Speed > 0 && (bestDamage > 0 || softLanding || len(path) == 0 && (!d.free(m, m.Position) || len(w.DashHits) > 0)) {
 			// Cross a threatened or occupied neighbour to a safer landing.
 			if escape := d.escapePath(m, claimed); len(escape) > 0 {
 				path = escape
-			} else if bestDamage >= m.HP && d.canSurviveHold(m) {
+			} else if (bestDamage >= m.HP || softLanding && !d.softDash(m, m.Position) && !w.CautionAt(m.Position)) && d.canSurviveHold(m) {
 				path = nil
 			}
 		}
@@ -94,6 +100,7 @@ func (d *dispatch) fallback() game.TickDecision {
 				}
 			}
 		}
+		d.reserveSoft(m.Position, a.Path)
 		a.ID = m.ID
 		result.Mice = append(result.Mice, a)
 		result.Goals[m.ID] = game.Goal{Mode: mode, Target: target}
@@ -102,6 +109,18 @@ func (d *dispatch) fallback() game.TickDecision {
 }
 
 func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.Point {
+	path := d.escapeAvoiding(m, claimed)
+	if len(path) == 0 && len(d.sharedSoft) > 0 && m.HP <= 75 && m.Equipment.Cap == 0 && !d.canSurviveHold(m) {
+		// If holding is lethal and the reserved uncertain sweep is the only
+		// way out, keep the hard hazards and relax this one reservation.
+		retry := *d
+		retry.sharedSoft = nil
+		return retry.escapeAvoiding(m, claimed)
+	}
+	return path
+}
+
+func (d *dispatch) escapeAvoiding(m game.Mouse, claimed map[game.Point]bool) []game.Point {
 	type node struct {
 		p             game.Point
 		parent, steps int
@@ -122,7 +141,7 @@ func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.
 		}
 		for _, dir := range game.Directions {
 			p := from.p.Add(dir.Delta())
-			if p == m.Position || !movement.CanStep(from.p, p, from.crossed) || d.w.StepHazard(p, m.Equipment.Cap) ||
+			if p == m.Position || !movement.CanStep(from.p, p, from.crossed) || d.w.StepHazard(p, m.Equipment.Cap) || d.w.CautionDanger(m, p) || d.sharedRisk(m, p) ||
 				d.w.Grid[p].Kind == game.Unknown && d.blockedFog(p) {
 				continue
 			}
@@ -143,6 +162,9 @@ func (d *dispatch) escapePath(m game.Mouse, claimed map[game.Point]bool) []game.
 			id := d.ends[p]
 			if game.BallDamage(hits, m.Equipment.Cap) <= 0 && !claimed[p] && (id == "" || id == m.ID) {
 				damage := d.dashDamage(m, p, dir)
+				if d.softDash(m, p) || d.w.CautionAt(p) {
+					damage = max(1, damage)
+				}
 				if unsafeHere && damage < forcedDamage && d.w.SurvivesRearmingHatch(m, p, hits) {
 					forcedParent, forcedDamage, forcedEnd = i, damage, p
 				}
@@ -183,15 +205,19 @@ type endpoint struct {
 	end                      game.Point
 	facing                   game.Dir // A turn on the current cell.
 	valid                    bool
-	trapped                  bool
+	trapped, softDash        bool
 }
 
 // Ordinary tiers range from -1 (exact goal) to 6 (a trapped next sweep).
 const lethalDashTier = 8
 
 func (d *dispatch) canSurviveHold(m game.Mouse) bool {
-	return !d.w.UnsafeStop(m.Position) &&
-		d.dashDamage(m, m.Position, m.Facing)+game.BallDamage(d.w.BallDangerHard[m.Position], m.Equipment.Cap) < m.HP
+	now := 0
+	if m.ImmunityTurns == 0 {
+		now = incoming(d.w.DashHits[m.Position], m.Facing, m.Equipment.Armor > 0)
+	}
+	return !d.w.UnsafeStop(m.Position) && !d.w.CautionDanger(m, m.Position) &&
+		now+game.BallDamage(d.w.BallDangerHard[m.Position], m.Equipment.Cap) < m.HP
 }
 
 func (e endpoint) beats(b endpoint) bool {
@@ -212,6 +238,9 @@ func (d *dispatch) preferSafeLanding(safe, exposed endpoint) endpoint {
 		return exposed
 	}
 	if !exposed.valid || exposed.tier >= lethalDashTier || safe.tier == -1 {
+		return safe
+	}
+	if exposed.softDash && !safe.trapped && safe.tier < lethalDashTier {
 		return safe
 	}
 	if safe.trapped != exposed.trapped {
@@ -266,6 +295,9 @@ func (d *dispatch) waypoint(j *job) (game.Point, bool) {
 		}
 		d.release(j)
 		d.destination(j)
+	}
+	if j.mode == "rejoin exit route" || j.mode == "bypass hazard" || j.mode == "macro scout" || j.mode == "macro courier" || j.mode == "probe frontier" {
+		return j.target, true
 	}
 	if r := j.route; r != nil && r.escapeUntil > d.w.TurnNo && !j.spawn && !immediate {
 		if p, ok := d.escapeWaypoint(j); ok {
@@ -361,7 +393,9 @@ func (d *dispatch) gradient(j *job, index int) []game.Point {
 	m, n, s := j.mouse, d.nav, d.bypass
 	goal, precise := d.waypoint(j)
 	immediateLoot := j.mode == "loot" && goal == j.target && j.search.steps(goal) > 0 && j.search.steps(goal) <= m.Speed
-	soft := m.Equipment.Cap == 0 && len(d.w.BallDangerSoft) > 0
+	soft := m.Equipment.Cap == 0 && len(d.w.BallDangerSoft) > 0 || len(d.w.TempTrapCaution) > 0
+	s.sharedSoft = d.sharedSoft
+	defer func() { s.sharedSoft = nil }()
 	choose := func(avoidSoft bool) endpoint {
 		s.build(n, m, min(m.Speed, localRadius), false, avoidSoft, d.trailPenalty(m))
 		return d.choosePrefix(j, index, goal, precise, avoidSoft)
@@ -379,7 +413,7 @@ func (d *dispatch) gradient(j *job, index int) []game.Point {
 	if immediateLoot && (!best.valid || best.facing != "" || best.end != goal) {
 		// Preserve the assignment even when every route to it crosses soft fog.
 		path := j.search.path(goal, m.Speed)
-		if d.unthreatenedLanding(m, path) {
+		if len(path) > 0 && !slices.ContainsFunc(path, d.w.CautionAt) && d.safePath(j, path) && d.unthreatenedLanding(m, path) {
 			return path
 		}
 	}
@@ -401,8 +435,11 @@ func (d *dispatch) gradient(j *job, index int) []game.Point {
 
 func (d *dispatch) unthreatenedLanding(m game.Mouse, path []game.Point) bool {
 	end := path[len(path)-1]
-	if m.ImmunityTurns > 0 {
+	if m.ImmunityTurns > 1 || d.bankLanding(m, end) {
 		return true
+	}
+	if d.softDash(m, end) {
+		return false
 	}
 	hits := d.w.DashHits[end]
 	if hits == ([4]int{}) {
@@ -514,7 +551,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 				continue
 			}
 			fog := n.cellKind[id] == game.Unknown
-			if q == m.Position || !d.canLand(m, q) || avoidSoft && d.w.BallDangerSoft[q] {
+			if q == m.Position || !d.canLand(m, q) || avoidSoft && (m.Equipment.Cap == 0 && d.w.BallDangerSoft[q] || d.w.CautionAt(q)) {
 				continue
 			}
 			endSlot := parent + localOffsets[dir]
@@ -569,6 +606,13 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 				tier = max(0, tier)
 				score += int64(damage)
 			}
+			if d.softDash(m, q) {
+				tier = max(0, tier)
+				score += 100
+			}
+			if !avoidSoft && d.w.CautionAt(q) {
+				score += 200
+			}
 			if escaping {
 				score += j.route.escapeCost(q, dir, d.w)
 			}
@@ -618,7 +662,7 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 				score += 100 * int64(exposure)
 			}
 			best := &safe
-			if damage > 0 {
+			if damage > 0 || d.softDash(m, q) {
 				best = &exposed
 			}
 			if best.valid && tier >= best.tier && score-5 > best.score && (improves || fog || cost > originCost) {
@@ -628,14 +672,12 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 			downhill := n.passable(ahead) && (n.distance(ahead) < n.distance(id) || distance(ahead, q.Add(game.Directions[dir].Delta())) < cost)
 			bonus, opens := n.forwardView(id, delta, offsets[(dir+1)%4], downhill)
 			_, visited := d.w.Visits[q]
-			if tier < lethalDashTier && cautious && !fog && !visited && opens && cost <= originCost {
-				tier = 0
-			}
+			tier = viewTier(tier, cautious && !fog && !visited && opens && cost <= originCost)
 			trapped := d.trappedByNextSweep(m, q, s.crossed[parent])
 			if trapped {
 				tier += 4
 			}
-			e := endpoint{tier: tier, score: score - int64(bonus), proximity: q.Dist(j.target), steps: steps, parent: parent, end: q, valid: true, trapped: trapped}
+			e := endpoint{tier: tier, score: score - int64(bonus), proximity: q.Dist(j.target), steps: steps, parent: parent, end: q, valid: true, trapped: trapped, softDash: d.softDash(m, q)}
 			if e.beats(*best) {
 				*best = e
 			}
@@ -672,4 +714,11 @@ func (d *dispatch) choosePrefix(j *job, index int, goal game.Point, precise, avo
 		}
 	}
 	return best
+}
+
+func viewTier(tier int, opens bool) int {
+	if opens && tier > 0 && tier < lethalDashTier {
+		return 0
+	}
+	return tier
 }

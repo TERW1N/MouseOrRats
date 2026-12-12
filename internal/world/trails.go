@@ -3,7 +3,7 @@ package world
 import "datsescape/internal/game"
 
 func (t *Tracker) safe(trail map[game.Point]bool, p game.Point) {
-	if _, trap := t.World.TrapsKnown[p]; !trap && t.World.InBounds(p) {
+	if _, trap := t.World.TrapsKnown[p]; !trap && !t.World.CautionAt(p) && t.World.InBounds(p) {
 		trail[p] = true
 	}
 }

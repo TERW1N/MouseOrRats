@@ -102,7 +102,7 @@ func testEarlyLogBudget(t *testing.T, firstTurn float64, firstOrder []string) {
 			if turn == 1 {
 				left = firstTurn
 			}
-			body = game.Snapshot{RoundID: "test", TurnNo: turn, NextTurnIn: left, Moves: []game.MoveResult{{Reason: "trap"}}}
+			body = game.Snapshot{RoundID: "test", TurnNo: turn, Mice: []game.Mouse{{ID: "a", HP: 100}}, NextTurnIn: left, Moves: []game.MoveResult{{Reason: "trap"}}}
 		case "/api/logs":
 			body = []api.LogMessage{}
 		case "/api/move":

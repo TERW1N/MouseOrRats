@@ -99,7 +99,7 @@ func TestTrapReactivationAndBallBounce(t *testing.T) {
 	}
 	frame(&tr, s)
 	for _, p := range []point{{5, 5}, {6, 6}} {
-		if tr.World.TrapsKnown[p].ActiveAgainTurn != 26 || tr.World.Hazard(p, 0) {
+		if tr.World.TrapsKnown[p].ActiveAgainTurn != 25 || tr.World.Hazard(p, 0) {
 			t.Fatal("trap fired N=20", p)
 		}
 	}
@@ -113,15 +113,15 @@ func TestTrapReactivationAndBallBounce(t *testing.T) {
 	}
 	s.TrapEvents = nil
 	s.Traps[0].Active = false
-	s.TurnNo = 25
+	s.TurnNo = 24
 	frame(&tr, s)
 	if tr.World.Hazard(point{5, 5}, 0) || !tr.World.Hazard(point{1, 5}, 0) || tr.World.Hazard(point{1, 5}, 1) {
-		t.Fatal("premature hazard at N+5")
+		t.Fatal("premature hazard at N+4")
 	}
 	s.TurnNo++
 	frame(&tr, s)
 	if !tr.World.Hazard(point{5, 5}, 0) || !tr.World.Hazard(point{6, 6}, 0) {
-		t.Fatal("must be active on N+6")
+		t.Fatal("must be active on N+5")
 	}
 }
 func TestBallSixStepsOnOpenFloor(t *testing.T) {
@@ -209,7 +209,7 @@ func TestOldTrapFirstSeenInLogsKeepsOriginalCooldown(t *testing.T) {
 	s.TurnNo, s.TrapEvents = 27, nil
 	frame(&tr, s)
 	tr.ApplyLogs([]api.LogMessage{{Time: at.Add(20500 * time.Millisecond).Format(time.RFC3339Nano), Message: "hatch [3 7]"}})
-	if tr.World.TrapsKnown[p].ActiveAgainTurn != 26 || !tr.World.Hazard(p, 0) {
+	if tr.World.TrapsKnown[p].ActiveAgainTurn != 25 || !tr.World.Hazard(p, 0) {
 		t.Fatal("an old firing in the rolling log postponed an active trap", tr.World.TrapsKnown[p])
 	}
 }
@@ -232,13 +232,13 @@ func TestHiddenTrapMoveFallbackUsesEntrance(t *testing.T) {
 	}
 	s.TrapEvents = []game.TrapEvent{{MouseID: "event", Type: "teleport", Position: realEntry}, {MouseID: "ball", Type: "ball", Position: destination}}
 	frame(&tr, s)
-	tr.ApplyLogs([]api.LogMessage{{Time: at.Add(10500 * time.Millisecond).Format(time.RFC3339Nano), Message: "mouse fall fell into a hatch"}, {Message: "mouse ball was crushed by a rolling ball"}})
+	tr.ApplyLogs([]api.LogMessage{{Time: at.Add(10500 * time.Millisecond).Format(time.RFC3339Nano), Message: "mouse fall fell into a hatch"}, {Time: at.Add(10500 * time.Millisecond).Format(time.RFC3339Nano), Message: "mouse warp teleported to [100 200]"}, {Message: "mouse ball was crushed by a rolling ball"}})
 	want := map[point]string{entry: "teleport", realEntry: "teleport", hatch: "hatch"}
 	if len(tr.World.TrapsKnown) != len(want) {
 		t.Fatal(tr.World.TrapsKnown)
 	}
 	for p, kind := range want {
-		if tr.World.TrapsKnown[p] != (game.Trap{Type: kind, ActiveAgainTurn: 16}) {
+		if tr.World.TrapsKnown[p] != (game.Trap{Type: kind, ActiveAgainTurn: 15}) {
 			t.Fatal(p, tr.World.TrapsKnown)
 		}
 	}
@@ -487,9 +487,9 @@ func TestApplyRealServerLogMessages(t *testing.T) {
 	frame(&tr, s)
 	tr.ApplyLogs(msgs)
 	traps := tr.World.TrapsKnown
-	if len(traps) != 2 || traps[point{117, 719}] != (game.Trap{Type: "teleport", ActiveAgainTurn: 26}) ||
-		traps[point{125, 715}] != (game.Trap{Type: "hatch", ActiveAgainTurn: 26}) {
-		t.Fatal("entrances and N+6 cooldown", traps)
+	if len(traps) != 2 || traps[point{117, 719}] != (game.Trap{Type: "teleport", ActiveAgainTurn: 25}) ||
+		traps[point{125, 715}] != (game.Trap{Type: "hatch", ActiveAgainTurn: 25}) {
+		t.Fatal("entrances and N+5 cooldown", traps)
 	}
 	if counts := tr.DamageEvents; counts != (DamageEvents{Ball: 1, Hatch: 1, Teleport: 1, Enemy: 1}) {
 		t.Fatal("rolling log counted twice or event missed", counts)

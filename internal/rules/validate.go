@@ -92,7 +92,7 @@ func ValidateAndSanitize(w *game.World, d game.TickDecision) (game.TickDecision,
 			continue
 		}
 		hit := game.BallDamage(w.BallContacts(m.Position, nil), m.Equipment.Cap)
-		if !w.UnsafeStop(m.Position) && (hit == 0 || a.Heal > 0 && hit < min(100, m.HP+50*a.Heal)) {
+		if !w.UnsafeStop(m.Position) && !w.CautionDanger(m, m.Position) && (hit == 0 || a.Heal > 0 && hit < min(100, m.HP+50*a.Heal)) {
 			continue
 		}
 		if path := emergencyPath(w, m, actions); len(path) > 0 {
@@ -147,7 +147,7 @@ func sanitize(w *game.World, m game.Mouse, a game.MouseAction) (game.MouseAction
 			reason = "nonadjacent step"
 		case !movement.CanStep(from, p, crossed):
 			reason = "wall or spawn entry"
-		case w.StepHazard(p, m.Equipment.Cap) || game.BallDamage(w.BallContacts(m.Position, a.Path[:i+1])-w.BallParking[p], m.Equipment.Cap) > 0:
+		case w.CautionDanger(m, p) || w.StepHazard(p, m.Equipment.Cap) || game.BallDamage(w.BallContacts(m.Position, a.Path[:i+1])-w.BallParking[p], m.Equipment.Cap) > 0:
 			reason = "active trap or ball"
 		}
 		if reason != "" {
@@ -166,7 +166,7 @@ func sanitize(w *game.World, m game.Mouse, a game.MouseAction) (game.MouseAction
 }
 
 func safeLanding(w *game.World, m game.Mouse, path []game.Point) []game.Point {
-	for len(path) > 0 && (w.UnsafeStop(path[len(path)-1]) || game.BallDamage(w.BallContacts(m.Position, path), m.Equipment.Cap) > 0) {
+	for len(path) > 0 && (w.CautionDanger(m, path[len(path)-1]) || w.UnsafeStop(path[len(path)-1]) || game.BallDamage(w.BallContacts(m.Position, path), m.Equipment.Cap) > 0) {
 		path = path[:len(path)-1]
 	}
 	return path
@@ -206,7 +206,7 @@ func emergencyPath(w *game.World, m game.Mouse, actions map[string]game.MouseAct
 		}
 		for _, dir := range game.Directions {
 			p := from.p.Add(dir.Delta())
-			if seen[p] || !movement.CanStep(from.p, p, from.crossed) || w.StepHazard(p, m.Equipment.Cap) {
+			if seen[p] || !movement.CanStep(from.p, p, from.crossed) || w.StepHazard(p, m.Equipment.Cap) || w.CautionDanger(m, p) {
 				continue
 			}
 			path := append(slices.Clone(from.path), p)

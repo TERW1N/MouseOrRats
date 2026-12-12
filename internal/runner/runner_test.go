@@ -27,6 +27,7 @@ type fixtureAPI struct {
 	arenas            []game.Snapshot
 	posts, arenasRead int
 	stopAfter         int
+	stopOnExhaustion  bool
 	failFirst         bool
 	cancel            context.CancelFunc
 }
@@ -44,6 +45,10 @@ func (f *fixtureAPI) GetRounds(context.Context) (api.RoundsResp, api.RawHTTP, er
 func (f *fixtureAPI) GetArena(context.Context) (api.ArenaResp, api.RawHTTP, error) {
 	f.sequence = append(f.sequence, "arena")
 	if f.arenasRead >= len(f.arenas) {
+		if f.stopOnExhaustion {
+			f.cancel()
+			return game.Snapshot{}, raw(0, nil), context.Canceled
+		}
 		f.t.Fatal("unexpected arena poll")
 	}
 	a := f.arenas[f.arenasRead]
@@ -281,12 +286,12 @@ func TestLiveSummaryFailureDoesNotStopRunner(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	f := &fixtureAPI{t: t, cancel: cancel, stopAfter: 3, arenas: []game.Snapshot{
+	f := &fixtureAPI{t: t, cancel: cancel, stopOnExhaustion: true, arenas: []game.Snapshot{
 		{RoundID: "first", TurnNo: 5, NextTurnIn: .23}, {RoundID: "first", TurnNo: 6, NextTurnIn: .23}, {RoundID: "next", TurnNo: 1, NextTurnIn: .23},
 	}}
 	var warnings bytes.Buffer
 	r := Runner{API: f, Config: &game.ConfigFile{Path: "../../configs/bot.json"}, Planner: new(strategy.Planner), Recorder: record.New(dir), Out: io.Discard, Log: log.New(&warnings, "", 0)}
-	if err := r.Run(ctx); !errors.Is(err, context.Canceled) || f.posts != 3 || !strings.Contains(warnings.String(), "live_summary.json warning") {
+	if err := r.Run(ctx); !errors.Is(err, context.Canceled) || f.posts != 0 || f.arenasRead != 3 || !strings.Contains(warnings.String(), "live_summary.json warning") {
 		t.Fatal(err, f.posts, warnings.String())
 	}
 }

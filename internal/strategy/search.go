@@ -13,6 +13,7 @@ func (n *FlatNav) mouseStep(s game.MouseSteps, from, to game.Point, id int, cros
 
 type localSearch struct {
 	center                 game.Point
+	sharedSoft             map[game.Point]bool
 	localDist, localParent [localSize]int32
 	firstDir, softSteps    [localSize]uint8
 	crossed                [localSize]bool
@@ -85,7 +86,7 @@ func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft 
 	if len(entryPenalty) > 0 {
 		penalty = entryPenalty[0]
 	}
-	hazards := len(w.TrapsKnown) > 0 || len(w.BallDangerHard) > 0 || m.Equipment.Cap == 0 && avoidSoft && len(w.BallDangerSoft) > 0
+	hazards := len(s.sharedSoft) > 0 || len(w.TempTrapCaution) > 0 || len(w.TrapsKnown) > 0 || len(w.BallDangerHard) > 0 || m.Equipment.Cap == 0 && avoidSoft && len(w.BallDangerSoft) > 0
 	limit = min(localRadius, limit)
 	for k := 0; k < s.count; k++ {
 		i := int(s.order[k])
@@ -112,6 +113,9 @@ func (s *localSearch) build(n *FlatNav, m game.Mouse, limit int, fog, avoidSoft 
 				// A way around a sweep must clear it along the whole detour.
 				// Otherwise each replanning step can turn back toward the same
 				// blocked corridor as soon as the ball is beyond one move.
+				if w.CautionDanger(m, q) || avoidSoft && w.CautionAt(q) || m.Equipment.Cap == 0 && m.HP <= 75 && s.sharedSoft[q] {
+					continue
+				}
 				if game.BallDamage(w.BallDangerHard[q]-w.BallParking[q], m.Equipment.Cap) > 0 ||
 					steps <= m.Speed && avoidSoft && m.Equipment.Cap == 0 && w.BallDangerSoft[q] {
 					continue

@@ -11,8 +11,8 @@
 | Роль | Модель / Инструмент | Что делает |
 |---|---|---|
 | **Оркестратор** | **Gemini** (текущий агент) | Стратегия, анализ логов и лидерборда, составление ТЗ (`docs/SPEC_*.md`), контроль приёмки, безопасный деплой. **Не писать крупные куски Go-кода вручную** (экономия токенов). |
-| **Главный кодер** | **Astra 6.3 Max** (`gpt-6.3-astra`, `max`, `priority`, `-s workspace-write`) | Вся реализация Go-кода, тестов и симулятора строго по утверждённому ТЗ через `tools/run_codex.sh` (при исчерпании API-ключа — напрямую через `/Users/terwin/.local/bin/codex`). |
-| **Обязательный ревьюер** | **ТОЛЬКО Astra 6.3 Ultra / Max** (`gpt-6.3-astra`, `ultra` или `max`, `priority`, `-s read-only`) | **ЖЁСТКОЕ ПРАВИЛО:** каждое новое ТЗ (`docs/SPEC_*.md`) и важное архитектурное решение ОБЯЗАНО пройти ревью **Astra 6.3 Ultra/Max** ДО передачи в разработку. **Не использовать Astra 6.0 / 6.2 и Swarm/Claude для ревью**, пока пользователь явно не изменит это правило. |
+| **Главный кодер** | **Astra 6.2 Max (Fast)** (`gpt-6.2-astra`, `max`, `service_tier="fast"`, `-s workspace-write`; `gpt-6.3-astra` как только появится в CLI / API) | Вся реализация Go-кода, тестов и симулятора строго по утверждённому ТЗ напрямую через `/Users/terwin/.local/bin/codex` (**всегда с `-c service_tier="fast"`**). |
+| **Обязательный ревьюер** | **ТОЛЬКО Astra 6.2/6.3 Ultra / Max (Fast)** (`gpt-6.2-astra`, `ultra` или `max`, `service_tier="fast"`, `-s read-only`, + независимый **Dots / Astra 6.3 Ultra** в GitHub) | **ЖЁСТКОЕ ПРАВИЛО:** каждое новое ТЗ (`docs/SPEC_*.md`) и важное архитектурное решение ОБЯЗАНО пройти ревью **Astra Ultra/Max** ДО передачи в разработку. **Всегда передавать `-c service_tier="fast"` в Codex CLI.** |
 
 - Если Swarm всё же используется по запросу пользователя — всегда печатать актуальные квоты из `swarm{action:"models"}` и ссылку `[Open the Swarm UI](sidecar://swarm/swarm_board/?auto_open=false)`.
 
@@ -43,12 +43,12 @@
      6. Чистая остановка старого `PID` → `mv bin/bot.new bin/bot` → старт ровно одного `bin/bot` → проверка `n429` не растёт, `invalidMoves: 0`, `unknownKeys: []` в `logs/live_summary.json`.
 4. **Инструменты и окружение:**
    - Go: `/opt/homebrew/bin/go`, `/opt/homebrew/bin/gofmt` (**zero external dependencies** — `go.mod` `datsescape` не раздувать!).
-   - Codex CLI: `/Users/terwin/Documents/DatsGame/tools/run_codex.sh` (использует `.env.openai`; вызывать `BypassSandbox: true` только на саму команду `codex`; сборку/тесты/скрипты запускать в песочнице).
-   - **Фолбэк при исчерпании API-ключей в `.env.openai`:** пока API-баланс жив — запускать **`gpt-6.3-astra`** через `tools/run_codex.sh`. Как только `tools/run_codex.sh` вернёт ошибку исчерпания баланса/квоты API (`insufficient_quota` / `billing` / `429`), **немедленно** переключиться на прямой вызов `/Users/terwin/.local/bin/codex` (БЕЗ экспорта `OPENAI_API_KEY` / `CODEX_API_KEY` из `.env.openai`), используя `gpt-6.2-astra` (т.к. `gpt-6.3-astra` пока не поддерживается на ChatGPT-аккаунте в нативном CLI!) и убрав `-c service_tier="priority"`, если CLI его не поддерживает.
-   - Пример вызова **ревью (Astra 6.3 Ultra)**:
-     `/Users/terwin/Documents/DatsGame/tools/run_codex.sh exec -m gpt-6.3-astra -c model_reasoning_effort="ultra" -c service_tier="priority" -c approval_policy="never" -s read-only -C /Users/terwin/Documents/DatsGame --skip-git-repo-check --ephemeral -o <out.md> - < <prompt.md>`
-   - Пример вызова **кодера (Astra 6.3 Max)**:
-     `/Users/terwin/Documents/DatsGame/tools/run_codex.sh exec -m gpt-6.3-astra -c model_reasoning_effort="max" -c service_tier="priority" -c approval_policy="never" -s workspace-write -C /Users/terwin/Documents/DatsGame --skip-git-repo-check --ephemeral -o <out.md> - < <prompt.md>`
+   - Codex CLI: прямой вызов `/Users/terwin/.local/bin/codex` (ChatGPT-аккаунт, т.к. `.env.openai` исчерпан; вызывать `BypassSandbox: true` только на саму команду `codex`; сборку/тесты/скрипты запускать в песочнице). **Всегда передавать `-c service_tier="fast"` по умолчанию для всех Астр в Codex CLI!**
+   - Если `gpt-6.3-astra` станет доступна в нативном CLI (или пополнится API-ключ `.env.openai` для `tools/run_codex.sh`) — использовать её с `-c service_tier="fast"` наравне с `gpt-6.2-astra`.
+   - Пример вызова **ревью (Astra 6.2 Ultra, Fast)**:
+     `/Users/terwin/.local/bin/codex exec -m gpt-6.2-astra -c model_reasoning_effort="ultra" -c service_tier="fast" -c approval_policy="never" -s read-only -C /Users/terwin/Documents/DatsGame --skip-git-repo-check --ephemeral -o <out.md> - < <prompt.md>`
+   - Пример вызова **кодера (Astra 6.2 Max, Fast)**:
+     `/Users/terwin/.local/bin/codex exec -m gpt-6.2-astra -c model_reasoning_effort="max" -c service_tier="fast" -c approval_policy="never" -s workspace-write -C /Users/terwin/Documents/DatsGame --skip-git-repo-check --ephemeral -o <out.md> - < <prompt.md>`
    - Live Viewer: `http://127.0.0.1:8765/` (`python3 tools/live_viewer.py 8765`, поверх `tools/viewer.html`).
    - Серверы:
      - Тест: `http://games-test.datsteam.dev` (plain HTTP/1.1 Keep-Alive работает и экономит TLS).

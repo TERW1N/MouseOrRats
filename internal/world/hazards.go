@@ -6,10 +6,23 @@ import (
 	"datsescape/internal/game"
 )
 
-func updateHazards(w *game.World, dt int) {
+func (t *Tracker) updateHazards(dt int) {
+	w := &t.World
+	for p, n := range w.TempTrapCaution {
+		if w.TurnNo > n+12 {
+			delete(w.TempTrapCaution, p)
+		}
+	}
 	for _, e := range w.TrapEvents {
 		if e.Type == "hatch" || e.Type == "teleport" {
-			rememberTrap(w, e.Position, e.Type, w.TurnNo-1)
+			p := e.Position
+			if e.Type == "teleport" {
+				key := mouseTurn{e.MouseID, w.TurnNo - 1}
+				if entry, ok := t.teleportEntries[key]; ok {
+					p = entry
+				}
+			}
+			rememberTrap(w, p, e.Type, w.TurnNo-1)
 		}
 	}
 	trackBalls(w, dt)
@@ -229,10 +242,11 @@ func trackBalls(w *game.World, dt int) {
 
 // ProjectDashes counts each reachable strike once per attacker and target.
 func ProjectDashes(w *game.World) {
+	w.DashNextSoft = nil
 	w.DashDanger = make(map[game.Point]bool)
 	w.DashHits = make(map[game.Point][4]int)
 	for _, enemy := range w.Enemy {
-		if enemy.DashCooldown != 0 {
+		if enemy.DashCooldown != 0 && enemy.DashCooldown != 1 {
 			continue
 		}
 		d := enemy.Facing.Delta()
@@ -265,10 +279,17 @@ func ProjectDashes(w *game.World) {
 				hit := p.Add(d)
 				rel := hit.Sub(enemy.Position)
 				if rel[0]*d[0]+rel[1]*d[1] >= 0 && movement.CanStep(p, hit, false) {
-					w.DashDanger[hit] = true
-					hits := w.DashHits[hit]
-					hits[direction]++
-					w.DashHits[hit] = hits
+					if enemy.DashCooldown == 1 {
+						if w.DashNextSoft == nil {
+							w.DashNextSoft = make(map[game.Point]bool)
+						}
+						w.DashNextSoft[hit] = true
+					} else {
+						w.DashDanger[hit] = true
+						hits := w.DashHits[hit]
+						hits[direction]++
+						w.DashHits[hit] = hits
+					}
 				}
 				if i == reach {
 					continue
@@ -288,10 +309,13 @@ func ProjectDashes(w *game.World) {
 
 func rememberTrap(w *game.World, p game.Point, kind string, firedTurn int) {
 	// The arena for N+1 reports the last turn's events. A trap that fired
-	// on N becomes active again at the beginning of N+6.
+	// on N becomes active again at the beginning of N+5.
 	delete(w.OwnSafe, p)
 	delete(w.EnemySafe, p)
-	again := firedTurn + 6
+	if n, ok := w.TempTrapCaution[p]; ok && n <= firedTurn {
+		delete(w.TempTrapCaution, p)
+	}
+	again := firedTurn + 5
 	if firedTurn < 0 {
 		again = 0 // The rolling log predates the continuous arena window.
 	}
@@ -307,15 +331,18 @@ func rememberTrap(w *game.World, p game.Point, kind string, firedTurn int) {
 func (t *Tracker) observeMoveTrap(m game.MoveResult, path []game.Point) {
 	w := &t.World
 	if m.Reason == "trap" && m.Position != nil {
-		t.trapStops[mouseTurn{m.MouseID, w.TurnNo - 1}] = *m.Position
+		p, n := *m.Position, w.TurnNo-1
+		t.trapStops[mouseTurn{m.MouseID, n}] = p
+		w.TempTrapCaution[p] = n
+		delete(w.OwnSafe, p)
+		delete(w.EnemySafe, p)
 	}
 	if m.Reason != "teleport" || m.Steps <= 0 || m.Steps > len(path) {
 		return
 	}
-	for _, e := range w.TrapEvents {
-		if e.Type == "teleport" && (e.MouseID == m.MouseID || e.MouseID == "") {
-			return
-		}
-	}
-	rememberTrap(w, path[m.Steps-1], "teleport", w.TurnNo-1)
+	p := path[m.Steps-1]
+	t.teleportEntries[mouseTurn{m.MouseID, w.TurnNo - 1}] = p
+	w.TempTrapCaution[p] = w.TurnNo - 1
+	delete(w.OwnSafe, p)
+	delete(w.EnemySafe, p)
 }
